@@ -1,0 +1,8 @@
+{
+  "name": "BillPulse",
+  "description": "Multi-shop Sales & Billing Management system with Firebase Auth, Firestore, offline sync, and AI business insights.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

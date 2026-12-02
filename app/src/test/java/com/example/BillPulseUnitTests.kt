@@ -1,0 +1,191 @@
+package com.example
+
+import androidx.biometric.BiometricManager.Authenticators
+import com.example.auth.BiometricHelper
+import com.example.billing.formatReceiptText
+import com.example.firebase.BillPulseRepository
+import com.example.firebase.CatalogCategory
+import com.example.firebase.PaymentMode
+import com.example.firebase.Sale
+import com.example.firebase.ShopStatus
+import com.example.firebase.WorkerStatus
+import com.example.reports.ReportGrouping
+import com.example.reports.buildReportRows
+import com.example.reports.buildSalesCsv
+import com.example.reports.csvEscape
+import com.example.ui.components.Formatters
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BillPulseUnitTests {
+
+    @Test
+    fun `model enum parsers map valid strings and fallback safely`() {
+        assertEquals(ShopStatus.ACTIVE, ShopStatus.fromRaw("ACTIVE"))
+        assertEquals(ShopStatus.INACTIVE, ShopStatus.fromRaw("INACTIVE"))
+        assertEquals(ShopStatus.ACTIVE, ShopStatus.fromRaw("UNKNOWN_VALUE"))
+
+        assertEquals(WorkerStatus.ACTIVE, WorkerStatus.fromRaw("ACTIVE"))
+        assertEquals(WorkerStatus.INACTIVE, WorkerStatus.fromRaw("INACTIVE"))
+        assertEquals(WorkerStatus.ACTIVE, WorkerStatus.fromRaw(""))
+
+        assertEquals(CatalogCategory.SERVICES, CatalogCategory.fromRaw("SERVICES"))
+        assertEquals(CatalogCategory.PRODUCTS, CatalogCategory.fromRaw("PRODUCTS"))
+        assertEquals(CatalogCategory.PACKAGES, CatalogCategory.fromRaw("PACKAGES"))
+        assertEquals(CatalogCategory.SERVICES, CatalogCategory.fromRaw("INVALID"))
+
+        assertEquals(PaymentMode.CASH, PaymentMode.fromRaw("CASH"))
+        assertEquals(PaymentMode.UPI, PaymentMode.fromRaw("UPI"))
+        assertEquals(PaymentMode.CARD, PaymentMode.fromRaw("CARD"))
+        assertEquals(PaymentMode.BANK_TRANSFER, PaymentMode.fromRaw("BANK_TRANSFER"))
+        assertEquals(PaymentMode.CASH, PaymentMode.fromRaw("CRYPTO"))
+    }
+
+    @Test
+    fun `formatters format currency, compact currency, and greetings accurately`() {
+        assertEquals("₹1,250.5", Formatters.currency(1250.5))
+        assertEquals("₹0", Formatters.currency(0.0))
+
+        assertEquals("₹450", Formatters.compactCurrency(450.0))
+        assertEquals("₹2.5K", Formatters.compactCurrency(2500.0))
+        assertEquals("₹1.5L", Formatters.compactCurrency(150_000.0))
+        assertEquals("-₹2K", Formatters.compactCurrency(-2000.0))
+
+        assertEquals("Good morning", Formatters.greetingForHour(9))
+        assertEquals("Good afternoon", Formatters.greetingForHour(14))
+        assertEquals("Good evening", Formatters.greetingForHour(20))
+    }
+
+    @Test
+    fun `repository currency rounding and net bill calculation handle edge cases`() {
+        // Classic IEEE-754 floating-point drift: 3 * 0.1 = 0.30000000000000004
+        assertEquals(0.30, BillPulseRepository.roundCurrency(3 * 0.1), 0.0001)
+        assertEquals(19.99, BillPulseRepository.roundCurrency(19.994), 0.0001)
+        assertEquals(20.00, BillPulseRepository.roundCurrency(19.996), 0.0001)
+
+        // Normal bill
+        assertEquals(950.0, BillPulseRepository.calculateNetBillAmount(2, 500.0, 50.0), 0.0001)
+        // Floating-point discount drift
+        assertEquals(29.70, BillPulseRepository.calculateNetBillAmount(3, 10.10, 0.60), 0.0001)
+        // Discount larger than gross clamps to 0.0
+        assertEquals(0.0, BillPulseRepository.calculateNetBillAmount(1, 100.0, 250.0), 0.0001)
+        // Negative inputs guarded safely
+        assertEquals(0.0, BillPulseRepository.calculateNetBillAmount(-2, 100.0, 0.0), 0.0001)
+        assertEquals(200.0, BillPulseRepository.calculateNetBillAmount(2, 100.0, -50.0), 0.0001)
+
+        val billNo = BillPulseRepository.generateBillNumber("Central Mall")
+        assertTrue(billNo.startsWith("INV-CEN-"))
+        assertTrue(billNo.length >= 16)
+    }
+
+    @Test
+    fun `biometric helper avoids API below 30 illegal strong plus device credential combo`() {
+        val api28 = BiometricHelper.allowedAuthenticators(28)
+        val api29 = BiometricHelper.allowedAuthenticators(29)
+        val api30 = BiometricHelper.allowedAuthenticators(30)
+        val api36 = BiometricHelper.allowedAuthenticators(36)
+
+        assertEquals(Authenticators.BIOMETRIC_WEAK, api28)
+        assertEquals(Authenticators.BIOMETRIC_WEAK, api29)
+        assertEquals(0, api29 and Authenticators.DEVICE_CREDENTIAL)
+
+        assertTrue((api30 and Authenticators.BIOMETRIC_STRONG) != 0)
+        assertTrue((api30 and Authenticators.DEVICE_CREDENTIAL) != 0)
+        assertEquals(api30, api36)
+    }
+
+    @Test
+    fun `csv escaping and sales csv export conform to RFC 4180`() {
+        assertEquals("\"Simple\"", csvEscape("Simple"))
+        assertEquals("\"Shop \"\"Alpha\"\", East\"", csvEscape("Shop \"Alpha\", East"))
+        assertEquals("\"Line 1 Line 2\"", csvEscape("Line 1\nLine 2"))
+        assertEquals("\"A  B\"", csvEscape("A\r\nB"))
+
+        val sale = Sale(
+            id = "s1",
+            billNumber = "BP-20260401-1234",
+            shopName = "Main, \"Central\"",
+            workerName = "Ravi",
+            itemName = "Haircut & Spa",
+            category = "SERVICES",
+            quantity = 2,
+            unitPrice = 300.0,
+            discount = 50.0,
+            amount = 550.0,
+            paymentMode = "UPI",
+            date = "2026-04-01",
+            month = "2026-04",
+            notes = "VIP\ncustomer"
+        )
+        val csv = buildSalesCsv(listOf(sale))
+        val lines = csv.lines()
+        assertEquals(2, lines.size)
+        assertTrue(lines[0].contains("BillNumber,Date,Month"))
+        assertTrue(lines[0].endsWith(",Notes"))
+        assertTrue(lines[1].contains("\"Main, \"\"Central\"\"\""))
+        assertTrue(lines[1].contains("\"VIP customer\""))
+    }
+
+    @Test
+    fun `report rows sort chronologically for daily and monthly and by revenue for entities`() {
+        val sales = listOf(
+            Sale(id = "1", date = "2026-03-01", month = "2026-03", shopName = "Beta", workerName = "Anu", amount = 2000.0, paymentMode = "CASH"),
+            Sale(id = "2", date = "2026-04-05", month = "2026-04", shopName = "Alpha", workerName = "Raj", amount = 500.0, paymentMode = "UPI"),
+            Sale(id = "3", date = "2026-04-05", month = "2026-04", shopName = "Alpha", workerName = "Raj", amount = 700.0, paymentMode = "UPI")
+        )
+
+        val daily = buildReportRows(sales, ReportGrouping.DAILY)
+        assertEquals(listOf("2026-04-05", "2026-03-01"), daily.map { it.title })
+        assertEquals(1200.0, daily[0].total, 0.001)
+        assertEquals(600.0, daily[0].avgTicket, 0.001)
+
+        val monthly = buildReportRows(sales, ReportGrouping.MONTHLY)
+        assertEquals(listOf("2026-04", "2026-03"), monthly.map { it.title })
+
+        val byShop = buildReportRows(sales, ReportGrouping.SHOP_WISE)
+        assertEquals(listOf("Beta", "Alpha"), byShop.map { it.title })
+
+        val byPayment = buildReportRows(sales, ReportGrouping.PAYMENT_MODE)
+        assertEquals(listOf("Cash", "UPI"), byPayment.map { it.title })
+    }
+
+    @Test
+    fun `receipt text formatter includes discount and notes only when present`() {
+        val withExtras = formatReceiptText(
+            billNumber = "INV-DOW-260410-9999",
+            shopName = "Downtown Branch",
+            workerName = "Arjun",
+            itemName = "Premium Service",
+            quantity = 2,
+            unitPrice = 400.0,
+            discount = 50.0,
+            netAmount = 750.0,
+            paymentMode = PaymentMode.UPI,
+            date = "2026-04-10",
+            notes = "Regular client"
+        )
+        assertTrue(withExtras.contains("Bill #: INV-DOW-260410-9999"))
+        assertTrue(withExtras.contains("Discount: -₹50"))
+        assertTrue(withExtras.contains("Net Paid: ₹750"))
+        assertTrue(withExtras.contains("Note: Regular client"))
+
+        val minimal = formatReceiptText(
+            billNumber = "BP-20260410-1111",
+            shopName = "Westside",
+            workerName = "",
+            itemName = "Basic Item",
+            quantity = 1,
+            unitPrice = 200.0,
+            discount = 0.0,
+            netAmount = 200.0,
+            paymentMode = PaymentMode.CASH,
+            date = "2026-04-10",
+            notes = ""
+        )
+        assertFalse(minimal.contains("Discount:"))
+        assertFalse(minimal.contains("Note:"))
+        assertFalse(minimal.contains("Billed By:"))
+    }
+}

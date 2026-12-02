@@ -1,0 +1,174 @@
+name: Build & Publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag (e.g. v1.0.2)'
+        required: true
+        type: string
+      build_type:
+        description: 'Build variant (auto uses release if signing secrets exist, else signed debug APK)'
+        required: true
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - release
+          - debug
+      release_notes:
+        description: 'Optional in-app release notes (leave blank to auto-generate from git commits)'
+        required: false
+        type: string
+      minimum_version_code:
+        description: 'Optional minimum_version_code for mandatory updates (leave blank to keep existing)'
+        required: false
+        type: string
+      prerelease:
+        description: 'Mark as pre-release'
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    name: Build APK & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "$ANDROID_HOME" ] && [ -d "$ANDROID_HOME/cmdline-tools" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
+            if [ -n "$SDKMANAGER" ]; then
+              yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            fi
+          fi
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Restore Firebase google-services.json
+        env:
+          SECRET_GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          SECRET_GOOGLE_JSON: ${{ secrets.GOOGLE_JSON }}
+        run: |
+          if [ -n "$SECRET_GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$SECRET_GOOGLE_SERVICES_JSON" > app/google-services.json
+          elif [ -n "$SECRET_GOOGLE_JSON" ]; then
+            printf '%s' "$SECRET_GOOGLE_JSON" > app/google-services.json
+          fi
+
+          if [ ! -f app/google-services.json ]; then
+            echo "::error::Missing app/google-services.json (provide GOOGLE_SERVICES_JSON or GOOGLE_JSON secret)."
+            exit 1
+          fi
+
+      - name: Ensure .env exists for Secrets Gradle Plugin
+        run: |
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+
+      - name: Resolve build variant and decode keystores
+        id: resolve_variant
+        env:
+          INPUT_BUILD_TYPE: ${{ inputs.build_type || 'auto' }}
+          SECRET_DEBUG_KS: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          SECRET_RELEASE_KS: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_UPLOAD_KS: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          SECRET_STORE_PW: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PW: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          # Always prepare debug.keystore for debug builds and unit tests
+          if [ -n "$SECRET_DEBUG_KS" ]; then
+            printf '%s' "$SECRET_DEBUG_KS" | tr -d '\r\n' | base64 -d > debug.keystore
+          elif [ -f debug.keystore.base64 ]; then
+            tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+          fi
+
+          RELEASE_KS_B64="${SECRET_RELEASE_KS:-$SECRET_UPLOAD_KS}"
+          HAS_RELEASE_SECRETS=false
+          if [ -n "$RELEASE_KS_B64" ] && [ -n "$SECRET_STORE_PW" ] && [ -n "$SECRET_KEY_PW" ]; then
+            HAS_RELEASE_SECRETS=true
+            printf '%s' "$RELEASE_KS_B64" | tr -d '\r\n' | base64 -d > my-upload-key.jks
+          fi
+
+          if [ "$INPUT_BUILD_TYPE" = "release" ]; then
+            if [ "$HAS_RELEASE_SECRETS" != "true" ]; then
+              echo "::error::Release build requested, but KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD secrets are required."
+              exit 1
+            fi
+            echo "variant=release" >> "$GITHUB_OUTPUT"
+          elif [ "$INPUT_BUILD_TYPE" = "debug" ]; then
+            echo "variant=debug" >> "$GITHUB_OUTPUT"
+          else
+            if [ "$HAS_RELEASE_SECRETS" = "true" ]; then
+              echo "variant=release" >> "$GITHUB_OUTPUT"
+            else
+              echo "variant=debug" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Run unit & Robolectric tests
+        run: gradle :app:testDebugUnitTest --no-daemon
+
+      - name: Build Debug APK
+        if: steps.resolve_variant.outputs.variant == 'debug'
+        run: |
+          gradle :app:assembleDebug --no-daemon
+          mkdir -p release-artifacts
+          cp app/build/outputs/apk/debug/*.apk release-artifacts/BillPulse-${{ inputs.tag_name || github.ref_name }}-debug.apk
+
+      - name: Build Release APK & Bundle
+        if: steps.resolve_variant.outputs.variant == 'release'
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          gradle :app:assembleRelease :app:bundleRelease --no-daemon
+          mkdir -p release-artifacts
+          cp app/build/outputs/apk/release/*.apk release-artifacts/BillPulse-${{ inputs.tag_name || github.ref_name }}-release.apk
+          cp app/build/outputs/bundle/release/*.aab release-artifacts/BillPulse-${{ inputs.tag_name || github.ref_name }}-release.aab
+
+      - name: Resolve release tag
+        id: release_meta
+        run: |
+          TAG="${{ inputs.tag_name || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [ -n "${{ inputs.release_notes }}" ]; then
+            echo "has_custom_notes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_custom_notes=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag }}
+          name: BillPulse ${{ steps.release_meta.outputs.tag }}
+          body: ${{ inputs.release_notes }}
+          generate_release_notes: ${{ steps.release_meta.outputs.has_custom_notes == 'false' }}
+          prerelease: ${{ inputs.prerelease == true }}
+          files: |
+            release-artifacts/*

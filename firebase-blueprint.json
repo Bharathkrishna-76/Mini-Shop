@@ -1,0 +1,209 @@
+{
+  "entities": {
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Global system configuration and remote kill-switch state.",
+      "type": "object",
+      "properties": {
+        "maintenanceMode": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string" },
+        "backupEnabled": { "type": "boolean" },
+        "lastBackupDate": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["maintenanceMode", "maintenanceMessage", "backupEnabled", "updatedBy", "updatedAt"]
+    },
+    "AdminAccount": {
+      "title": "AdminAccount",
+      "description": "Authorized Admin account managed exclusively by the single Super Admin.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "businessName": { "type": "string" },
+        "mobile": { "type": "string" },
+        "role": { "type": "string", "enum": ["ADMIN"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "adminUid", "name", "email", "businessName", "mobile", "role", "status", "createdAt", "updatedAt"]
+    },
+    "AdminSession": {
+      "title": "AdminSession",
+      "description": "Verified UID-to-AdminAccount binding claimed on sign-in for server-side active Admin enforcement.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "adminDocId": { "type": "string" },
+        "email": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "adminDocId", "email", "createdAt", "updatedAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Business workspace owned by an Admin UID.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "ownerEmail": { "type": "string" },
+        "businessName": { "type": "string" },
+        "workerEmails": { "type": "array" },
+        "maintenanceMode": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string" },
+        "lastBackupAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "ownerName", "ownerEmail", "businessName", "maintenanceMode", "maintenanceMessage", "createdAt", "updatedAt"]
+    },
+    "Shop": {
+      "title": "Shop",
+      "description": "Retail shop branch in the multi-shop billing system.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "shopName": { "type": "string" },
+        "address": { "type": "string" },
+        "phone": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
+        "memberUids": { "type": "array" },
+        "memberEmails": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "shopName", "address", "status", "memberUids", "memberEmails", "createdAt", "updatedAt"]
+    },
+    "Worker": {
+      "title": "Worker",
+      "description": "Shop staff member with 4-digit PIN, profile photo, and sales attribution.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "shopId": { "type": "string" },
+        "shopName": { "type": "string" },
+        "workerUid": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "mobile": { "type": "string" },
+        "pin": { "type": "string" },
+        "role": { "type": "string", "enum": ["WORKER", "ADMIN"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
+        "joiningDate": { "type": "string" },
+        "totalSales": { "type": "number" },
+        "firstLoginDone": { "type": "boolean" },
+        "photoUrl": { "type": "string" },
+        "photoBase64": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "shopId", "shopName", "workerUid", "employeeId", "name", "email", "mobile", "pin", "role", "status", "joiningDate", "totalSales", "firstLoginDone", "createdAt", "updatedAt"]
+    },
+    "CatalogItem": {
+      "title": "CatalogItem",
+      "description": "Service, product, or package master item with soft-delete support.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "category": { "type": "string", "enum": ["SERVICES", "PRODUCTS", "PACKAGES"] },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "price": { "type": "number" },
+        "active": { "type": "boolean" },
+        "memberEmails": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "category", "name", "price", "active", "memberEmails", "createdAt", "updatedAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "Sales billing ledger record isolated per shop and worker.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "shopId": { "type": "string" },
+        "shopName": { "type": "string" },
+        "workerId": { "type": "string" },
+        "workerUid": { "type": "string" },
+        "workerName": { "type": "string" },
+        "billNumber": { "type": "string" },
+        "itemName": { "type": "string" },
+        "category": { "type": "string", "enum": ["SERVICES", "PRODUCTS", "PACKAGES", "CUSTOM"] },
+        "quantity": { "type": "integer" },
+        "unitPrice": { "type": "number" },
+        "discount": { "type": "number" },
+        "amount": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["CASH", "UPI", "CARD", "BANK_TRANSFER"] },
+        "date": { "type": "string" },
+        "month": { "type": "string" },
+        "notes": { "type": "string" },
+        "shopMemberEmails": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "shopId", "shopName", "workerId", "workerUid", "workerName", "billNumber", "itemName", "category", "quantity", "unitPrice", "discount", "amount", "paymentMode", "date", "month", "shopMemberEmails", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable activity and backup audit trail.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorRole": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "WORKER"] },
+        "action": { "type": "string" },
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "actorUid", "actorName", "actorRole", "action", "targetType", "targetId", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/AppConfig" },
+      "description": "Global remote kill-switch and maintenance config managed by the Super Admin."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminAccount" },
+      "description": "Authorized Admins managed by the single Super Admin."
+    },
+    "/admin_sessions/{uid}": {
+      "schema": { "$ref": "#/entities/AdminSession" },
+      "description": "UID-to-AdminAccount session binding claimed by verified Admins."
+    },
+    "/workspaces/{ownerId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Admin business workspace metadata and workspace-level maintenance flag."
+    },
+    "/shops/{shopId}": {
+      "schema": { "$ref": "#/entities/Shop" },
+      "description": "Shops managed by Admins in the multi-shop billing system."
+    },
+    "/workers/{workerId}": {
+      "schema": { "$ref": "#/entities/Worker" },
+      "description": "Workers assigned to shops with 4-digit PIN and profile photo."
+    },
+    "/catalog_items/{itemId}": {
+      "schema": { "$ref": "#/entities/CatalogItem" },
+      "description": "Services, products, and packages catalog with soft-deletes."
+    },
+    "/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/Sale" },
+      "description": "Sales billing records scoped to shop and worker."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable audit logs and backup records."
+    }
+  }
+}

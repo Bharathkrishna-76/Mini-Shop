@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">BillPulse</string>
+    <string name="app_tagline">Multi-Shop Sales &amp; Billing Hub</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="terms_title">Terms &amp; Conditions</string>
+    <string name="terms_accept">Accept &amp; Continue</string>
+    <string name="terms_decline">Cancel</string>
+    <string name="biometric_unlock_title">Unlock BillPulse</string>
+    <string name="biometric_unlock_subtitle">Verify your identity with fingerprint or face</string>
+    <string name="maintenance_title">System Under Maintenance</string>
+    <string name="offline_sync_label">Offline Queue Sync Active</string>
+</resources>
