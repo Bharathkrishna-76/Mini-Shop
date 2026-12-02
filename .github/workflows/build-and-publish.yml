@@ -29,6 +29,11 @@ on:
         required: false
         default: false
         type: boolean
+      run_robolectric_tests:
+        description: 'Run full Robolectric Compose UI test suite (requires downloading Android 16 Robolectric JAR)'
+        required: false
+        default: false
+        type: boolean
   push:
     tags:
       - 'v*'
@@ -66,6 +71,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.3.1'
+          cache-provider: basic
 
       - name: Restore Firebase google-services.json
         env:
@@ -150,7 +156,18 @@ jobs:
             fi
           fi
 
-      - name: Run unit & Robolectric tests
+      - name: Run JVM unit tests
+        run: |
+          gradle :app:testDebugUnitTest \
+            --tests "com.example.BillPulseUnitTests" \
+            --tests "com.example.ExampleUnitTest" \
+            -Dorg.gradle.jvmargs="-Xmx2560m -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.workers.max=2 \
+            --no-daemon \
+            --stacktrace
+
+      - name: Run Robolectric UI tests (optional)
+        if: inputs.run_robolectric_tests == true
         run: |
           gradle :app:testDebugUnitTest \
             -Dorg.gradle.jvmargs="-Xmx2560m -Dfile.encoding=UTF-8" \
