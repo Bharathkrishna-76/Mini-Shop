@@ -38,10 +38,14 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -50,10 +54,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.launch
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.compose.NavHost
@@ -92,6 +100,9 @@ import com.example.theme.BillPulseTheme
 import com.example.theme.ThemePreferences
 import com.example.theme.ThemeViewModel
 import com.example.theme.UserSettingsState
+import com.example.update.AppUpdateDetailsDialog
+import com.example.update.AppUpdateSeverity
+import com.example.update.rememberAppUpdateController
 import com.example.worker.FirstLoginPhotoScreen
 import com.example.worker.WorkerDashboardScreen
 import com.example.worker.WorkerManagementScreen
@@ -159,18 +170,58 @@ fun BillPulseApp() {
         }
     }
 
-    // Observe remote kill-switch whenever authenticated
-    val currentUid = when (val st = routeState) {
-        is AuthRouteState.SuperAdminReady -> st.user.uid
-        is AuthRouteState.AdminReady -> st.user.uid
-        is AuthRouteState.WorkerFirstLoginPhoto -> st.user.uid
-        is AuthRouteState.WorkerReady -> st.user.uid
-        else -> null
+    // Observe remote kill-switch & maintenance recovery whenever signed in past splash/gate
+    val sessionUid = when (val st = routeState) {
+        AuthRouteState.Splash,
+        AuthRouteState.Unauthenticated,
+        is AuthRouteState.BiometricGate -> null
+        else -> auth.currentUser?.uid
     }
-    LaunchedEffect(currentUid) {
-        if (currentUid != null) {
+    var latestAppConfig by remember(sessionUid) { mutableStateOf(AppConfig()) }
+    val appScope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(sessionUid) {
+        if (sessionUid != null) {
+            // Immediate server check so remote kill-switch takes effect right away on startup
+            repository.fetchAppConfigFromServer().getOrNull()?.let { fresh ->
+                latestAppConfig = fresh
+                authViewModel.checkGlobalKillSwitch(fresh, authViewModel.routeState.value)
+            }
             repository.observeAppConfig().collect { config ->
+                latestAppConfig = config
                 authViewModel.checkGlobalKillSwitch(config, authViewModel.routeState.value)
+            }
+        }
+    }
+    LaunchedEffect(sessionUid, latestAppConfig, routeState) {
+        if (sessionUid != null) {
+            authViewModel.checkGlobalKillSwitch(latestAppConfig, routeState)
+        }
+    }
+    // Re-verify Super Admin Remote Kill-Switch from server every time app returns to foreground
+    DisposableEffect(lifecycleOwner, sessionUid) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && sessionUid != null) {
+                appScope.launch {
+                    repository.fetchAppConfigFromServer().getOrNull()?.let { fresh ->
+                        latestAppConfig = fresh
+                        authViewModel.checkGlobalKillSwitch(fresh, authViewModel.routeState.value)
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val blockedWorkspaceOwnerId = (routeState as? AuthRouteState.MaintenanceBlocked)
+        ?.takeIf { !it.isGlobal }
+        ?.workspaceOwnerId
+    LaunchedEffect(blockedWorkspaceOwnerId) {
+        val ownerId = blockedWorkspaceOwnerId
+        if (!ownerId.isNullOrBlank()) {
+            repository.observeWorkspace(ownerId).collect { ws ->
+                authViewModel.checkWorkspaceKillSwitch(ws, authViewModel.routeState.value)
             }
         }
     }
@@ -244,6 +295,9 @@ fun BillPulseApp() {
                         repository = repository,
                         settings = settings,
                         themeViewModel = themeViewModel,
+                        onGlobalMaintenance = { cfg ->
+                            authViewModel.checkGlobalKillSwitch(cfg, authViewModel.routeState.value)
+                        },
                         onAdminDeactivated = { authViewModel.refreshSession() },
                         onSignOut = { authViewModel.signOut(context) }
                     )
@@ -283,9 +337,12 @@ fun BillPulseApp() {
                         repository = repository,
                         settings = settings,
                         themeViewModel = themeViewModel,
-                        onWorkspaceMaintenance = { msg ->
-                            authViewModel.checkGlobalKillSwitch(
-                                AppConfig(maintenanceMode = true, maintenanceMessage = msg),
+                        onGlobalMaintenance = { cfg ->
+                            authViewModel.checkGlobalKillSwitch(cfg, authViewModel.routeState.value)
+                        },
+                        onWorkspaceMaintenance = { ws ->
+                            authViewModel.checkWorkspaceKillSwitch(
+                                ws,
                                 AuthRouteState.WorkerReady(state.user, state.worker)
                             )
                         },
@@ -327,15 +384,39 @@ private fun AdminShell(
     repository: BillPulseRepository,
     settings: UserSettingsState,
     themeViewModel: ThemeViewModel,
+    onGlobalMaintenance: (AppConfig) -> Unit,
     onAdminDeactivated: () -> Unit,
     onSignOut: () -> Unit
 ) {
+    var liveAdminAccount by remember(adminAccount?.id) { mutableStateOf(adminAccount) }
     LaunchedEffect(adminAccount?.id) {
         val adminId = adminAccount?.id
         if (!adminId.isNullOrBlank()) {
             repository.observeAdminAccount(adminId).collect { latest ->
-                if (latest == null || latest.statusEnum() == AdminStatus.INACTIVE) {
+                liveAdminAccount = latest
+                if (latest == null || !latest.isAccessAllowed()) {
                     onAdminDeactivated()
+                }
+            }
+        }
+    }
+    LaunchedEffect(liveAdminAccount) {
+        val acct = liveAdminAccount
+        if (acct != null) {
+            if (!acct.isAccessAllowed()) {
+                onAdminDeactivated()
+            } else if (acct.licenseExpiresAtMillis > 0L) {
+                while (true) {
+                    val remaining = acct.licenseExpiresAtMillis - System.currentTimeMillis()
+                    if (remaining <= 0L) {
+                        onAdminDeactivated()
+                        break
+                    }
+                    kotlinx.coroutines.delay(remaining.coerceAtMost(60_000L) + 250L)
+                    if (!acct.isAccessAllowed()) {
+                        onAdminDeactivated()
+                        break
+                    }
                 }
             }
         }
@@ -363,6 +444,27 @@ private fun AdminShell(
     val catalog = (catalogState as? UiState.Success)?.data.orEmpty()
     val sales = (salesState as? UiState.Success)?.data.orEmpty()
     val auditLogs = (auditLogsState as? UiState.Success)?.data.orEmpty()
+    val updateController = rememberAppUpdateController(
+        repository = repository,
+        appConfig = appConfig,
+        autoPromptOnStartup = true
+    )
+
+    LaunchedEffect(appConfig) {
+        if (appConfig.maintenanceMode) {
+            onGlobalMaintenance(appConfig)
+        }
+    }
+
+    if (updateController.showDetailsDialog) {
+        AppUpdateDetailsDialog(
+            report = updateController.report,
+            isChecking = updateController.isChecking,
+            onCheckNow = updateController::checkNow,
+            onDismiss = updateController::dismissDetails,
+            isMandatory = updateController.report.severity == AppUpdateSeverity.REQUIRED_UPDATE
+        )
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(actionMessage) {
@@ -430,9 +532,20 @@ private fun AdminShell(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
 
+        val navHostBottomInsets = if (useRail) {
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)
+        } else {
+            WindowInsets(0.dp)
+        }
+
         Scaffold(
             contentWindowInsets = WindowInsets(0.dp),
-            snackbarHost = { SnackbarHost(snackbarHostState) },
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = if (useRail) Modifier.windowInsetsPadding(navHostBottomInsets) else Modifier
+                )
+            },
             bottomBar = {
                 if (!useRail) {
                     NavigationBar {
@@ -508,7 +621,10 @@ private fun AdminShell(
                 NavHost(
                     navController = navController,
                     startDestination = AdminDest.Dashboard,
-                    modifier = Modifier.weight(1f).fillMaxHeight()
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .windowInsetsPadding(navHostBottomInsets)
                 ) {
                     composable<AdminDest.Dashboard> {
                         AdminDashboardScreen(
@@ -522,7 +638,12 @@ private fun AdminShell(
                             onNavigateAnalytics = { navigateTopTab(AdminDest.Analytics) },
                             onNavigateReports = { navigateSubRoute(AdminDest.Reports) },
                             onNavigateAdminControl = { navigateSubRoute(AdminDest.Control) },
-                            onNavigateHistory = { navigateTopTab(AdminDest.History) }
+                            onNavigateHistory = { navigateTopTab(AdminDest.History) },
+                            adminAccount = liveAdminAccount,
+                            updateReport = updateController.report,
+                            isCheckingUpdate = updateController.isChecking,
+                            onCheckUpdate = updateController::checkNow,
+                            onOpenUpdateDetails = updateController::openDetails
                         )
                     }
                     composable<AdminDest.Shops> {
@@ -533,10 +654,20 @@ private fun AdminShell(
                             onAddShop = adminVm::addShop,
                             onUpdateShop = adminVm::updateShop,
                             onToggleStatus = adminVm::toggleShopStatus,
+                            onRequestDeleteShop = adminVm::requestShopDelete,
+                            onCancelDeleteRequest = adminVm::cancelShopDeleteRequest,
+                            onDeleteShop = adminVm::deleteShop,
                             onBack = navigateBackToDashboard
                         )
                     }
                     composable<AdminDest.Workers> {
+                        val blockedEmails = remember(workspace.ownerEmail, user.email) {
+                            listOfNotNull(
+                                workspace.ownerEmail,
+                                user.email,
+                                BillPulseRepository.SUPER_ADMIN_EMAIL
+                            ).filter { it.isNotBlank() }.toSet()
+                        }
                         WorkerManagementScreen(
                             workers = workers,
                             shops = shops,
@@ -544,6 +675,10 @@ private fun AdminShell(
                             onUpdateWorker = adminVm::updateWorker,
                             onResetPin = adminVm::resetWorkerPin,
                             onToggleStatus = adminVm::toggleWorkerStatus,
+                            blockedEmails = blockedEmails,
+                            onRequestDeleteWorker = adminVm::requestWorkerDelete,
+                            onCancelDeleteRequest = adminVm::cancelWorkerDeleteRequest,
+                            onDeleteWorker = adminVm::deleteWorker,
                             onBack = navigateBackToDashboard
                         )
                     }
@@ -584,14 +719,21 @@ private fun AdminShell(
                             onToggleGlobalKillSwitch = adminVm::setGlobalKillSwitch,
                             onRunDailyBackup = adminVm::triggerDailyBackup,
                             isSuperAdmin = false,
-                            onBack = navigateBackToDashboard
+                            onBack = navigateBackToDashboard,
+                            updateReport = updateController.report,
+                            isCheckingUpdate = updateController.isChecking,
+                            onCheckUpdate = updateController::checkNow,
+                            onResetWorkspaceData = adminVm::resetWorkspaceData
                         )
                     }
                     composable<AdminDest.Profile> {
+                        val licLabel = liveAdminAccount?.let {
+                            " • ${it.effectiveLicenseStatus().label} (${it.daysRemaining()}d)"
+                        }.orEmpty()
                         ProfileScreen(
                             displayName = user.displayName ?: workspace.ownerName,
                             email = user.email ?: workspace.ownerEmail,
-                            roleLabel = "Administrator • ${workspace.businessName}",
+                            roleLabel = "Administrator • ${workspace.businessName}$licLabel",
                             worker = null,
                             isBusy = false,
                             onUploadPhoto = null,
@@ -606,7 +748,13 @@ private fun AdminShell(
                             onSelectThemeMode = themeViewModel::setThemeMode,
                             onToggleBiometric = themeViewModel::setBiometricEnabled,
                             onToggleNotifications = themeViewModel::setNotificationsEnabled,
-                            onAcceptTerms = { themeViewModel.setTermsAccepted(true) }
+                            onAcceptTerms = { themeViewModel.setTermsAccepted(true) },
+                            appConfig = appConfig,
+                            updateReport = updateController.report,
+                            isCheckingUpdate = updateController.isChecking,
+                            onCheckUpdate = updateController::checkNow,
+                            isSuperAdmin = false,
+                            onResetWorkspaceData = adminVm::resetWorkspaceData
                         )
                     }
                 }
@@ -622,7 +770,8 @@ private fun WorkerShell(
     repository: BillPulseRepository,
     settings: UserSettingsState,
     themeViewModel: ThemeViewModel,
-    onWorkspaceMaintenance: (String) -> Unit,
+    onGlobalMaintenance: (AppConfig) -> Unit,
+    onWorkspaceMaintenance: (Workspace) -> Unit,
     onWorkerDeactivated: () -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -635,15 +784,38 @@ private fun WorkerShell(
     )
 
     val worker by workerVm.workerState.collectAsStateWithLifecycle()
+    val workerDeleted by workerVm.workerDeleted.collectAsStateWithLifecycle()
     val shop by workerVm.shopState.collectAsStateWithLifecycle()
     val catalogState by workerVm.catalogState.collectAsStateWithLifecycle()
     val salesState by workerVm.salesState.collectAsStateWithLifecycle()
+    val appConfig by workerVm.appConfig.collectAsStateWithLifecycle()
     val isBusy by workerVm.isBusy.collectAsStateWithLifecycle()
     val message by workerVm.message.collectAsStateWithLifecycle()
+    val updateController = rememberAppUpdateController(
+        repository = repository,
+        appConfig = appConfig,
+        autoPromptOnStartup = true
+    )
 
-    // Live check on worker status: immediately revoke session if Admin deactivates this worker
-    LaunchedEffect(worker.status) {
-        if (worker.statusEnum() == WorkerStatus.INACTIVE) {
+    LaunchedEffect(appConfig) {
+        if (appConfig.maintenanceMode) {
+            onGlobalMaintenance(appConfig)
+        }
+    }
+
+    if (updateController.showDetailsDialog) {
+        AppUpdateDetailsDialog(
+            report = updateController.report,
+            isChecking = updateController.isChecking,
+            onCheckNow = updateController::checkNow,
+            onDismiss = updateController::dismissDetails,
+            isMandatory = updateController.report.severity == AppUpdateSeverity.REQUIRED_UPDATE
+        )
+    }
+
+    // Live check on worker existence/status: immediately revoke session if Admin deletes or deactivates this worker
+    LaunchedEffect(worker.status, workerDeleted) {
+        if (workerDeleted || worker.statusEnum() == WorkerStatus.INACTIVE) {
             onWorkerDeactivated()
         }
     }
@@ -653,7 +825,7 @@ private fun WorkerShell(
         if (worker.ownerId.isNotBlank()) {
             repository.observeWorkspace(worker.ownerId).collect { ws ->
                 if (ws != null && ws.maintenanceMode) {
-                    onWorkspaceMaintenance(ws.maintenanceMessage)
+                    onWorkspaceMaintenance(ws)
                 }
             }
         }
@@ -714,9 +886,20 @@ private fun WorkerShell(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
 
+        val navHostBottomInsets = if (useRail) {
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)
+        } else {
+            WindowInsets(0.dp)
+        }
+
         Scaffold(
             contentWindowInsets = WindowInsets(0.dp),
-            snackbarHost = { SnackbarHost(snackbarHostState) },
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = if (useRail) Modifier.windowInsetsPadding(navHostBottomInsets) else Modifier
+                )
+            },
             bottomBar = {
                 if (!useRail) {
                     NavigationBar {
@@ -792,14 +975,21 @@ private fun WorkerShell(
                 NavHost(
                     navController = navController,
                     startDestination = WorkerDest.Dashboard,
-                    modifier = Modifier.weight(1f).fillMaxHeight()
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .windowInsetsPadding(navHostBottomInsets)
                 ) {
                     composable<WorkerDest.Dashboard> {
                         WorkerDashboardScreen(
                             worker = worker,
                             shop = shop,
                             sales = sales,
-                            onCreateNewBill = { navigateTab(WorkerDest.NewBill) }
+                            onCreateNewBill = { navigateTab(WorkerDest.NewBill) },
+                            updateReport = updateController.report,
+                            isCheckingUpdate = updateController.isChecking,
+                            onCheckUpdate = updateController::checkNow,
+                            onOpenUpdateDetails = updateController::openDetails
                         )
                     }
                     composable<WorkerDest.NewBill> {
@@ -843,7 +1033,12 @@ private fun WorkerShell(
                             onSelectThemeMode = themeViewModel::setThemeMode,
                             onToggleBiometric = themeViewModel::setBiometricEnabled,
                             onToggleNotifications = themeViewModel::setNotificationsEnabled,
-                            onAcceptTerms = { themeViewModel.setTermsAccepted(true) }
+                            onAcceptTerms = { themeViewModel.setTermsAccepted(true) },
+                            appConfig = appConfig,
+                            updateReport = updateController.report,
+                            isCheckingUpdate = updateController.isChecking,
+                            onCheckUpdate = updateController::checkNow,
+                            isSuperAdmin = false
                         )
                     }
                 }

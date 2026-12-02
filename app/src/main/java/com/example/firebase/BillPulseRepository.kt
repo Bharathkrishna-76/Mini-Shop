@@ -6,17 +6,31 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.tasks.await
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+data class DataResetSummary(
+    val deletedSalesCount: Int = 0,
+    val deletedAuditLogsCount: Int = 0,
+    val resetWorkersCount: Int = 0,
+    val purgedArchivedCatalogCount: Int = 0
+) {
+    val totalAffected: Int
+        get() = deletedSalesCount + deletedAuditLogsCount + resetWorkersCount + purgedArchivedCatalogCount
+}
 
 class BillPulseRepository(
     private val db: FirebaseFirestore,
@@ -33,6 +47,12 @@ class BillPulseRepository(
     private fun currentActorRole(): String =
         if (requireUserEmail() == SUPER_ADMIN_EMAIL) "SUPER_ADMIN" else "ADMIN"
 
+    private fun requireSuperAdmin() {
+        require(requireUserEmail() == SUPER_ADMIN_EMAIL) {
+            "Only the Super Admin ($SUPER_ADMIN_EMAIL) can perform this action."
+        }
+    }
+
     // --- GLOBAL APP CONFIG (REMOTE KILL-SWITCH) ---
     fun observeAppConfig(): Flow<AppConfig> = flow {
         requireUserId()
@@ -47,15 +67,21 @@ class BillPulseRepository(
                         AppConfig()
                     }
                 }
-                .catch { error ->
-                    val root = extractRootFirestoreError(error)
+                .retryWhen { cause, _ ->
+                    if (cause is CancellationException) return@retryWhen false
+                    val root = extractRootFirestoreError(cause)
                     if (root is FirebaseFirestoreException && root.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
                         handleFirestoreError(root, OperationType.GET, "app_config/system")
-                        emit(AppConfig())
+                    }
+                    // Keep listening after transient disconnects/token refreshes so remote kill-switch never drops
+                    if (auth.currentUser != null) {
+                        delay(3_000L)
+                        true
                     } else {
-                        emit(AppConfig())
+                        false
                     }
                 }
+                .catch { emit(AppConfig()) }
         )
     }
 
@@ -67,6 +93,7 @@ class BillPulseRepository(
         val path = "app_config/system"
         return try {
             val uid = requireUserId()
+            requireSuperAdmin()
             val payload = mapOf(
                 "maintenanceMode" to maintenanceMode,
                 "maintenanceMessage" to maintenanceMessage.take(300),
@@ -74,7 +101,92 @@ class BillPulseRepository(
                 "updatedBy" to uid,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            db.document(path).set(payload).await()
+            db.document(path).set(payload, SetOptions.merge()).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchAppConfigFromServer(): Result<AppConfig> {
+        val path = "app_config/system"
+        return try {
+            requireUserId()
+            val snap = try {
+                db.document(path).get(Source.SERVER).await()
+            } catch (_: Exception) {
+                db.document(path).get().await()
+            }
+            val cfg = if (snap.exists()) {
+                snap.toObject(AppConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: AppConfig()
+            } else {
+                AppConfig()
+            }
+            Result.success(cfg)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateAppReleaseInfo(
+        latestVersionCode: Int,
+        latestVersionName: String,
+        minimumVersionCode: Int,
+        releaseNotes: String,
+        releaseUrl: String,
+        githubRepo: String
+    ): Result<Unit> {
+        val path = "app_config/system"
+        return try {
+            val uid = requireUserId()
+            requireSuperAdmin()
+            require(latestVersionCode in 0..9_999_999) { "Latest version code must be 0 or greater." }
+            require(minimumVersionCode in 0..9_999_999) { "Minimum version code must be 0 or greater." }
+            val cleanUrl = releaseUrl.trim().take(500)
+            if (cleanUrl.isNotEmpty()) {
+                require(cleanUrl.startsWith("https://", ignoreCase = true)) {
+                    "Release URL must start with https://"
+                }
+            }
+            val cleanRepo = githubRepo.trim().take(120)
+            if (cleanRepo.isNotEmpty()) {
+                require(cleanRepo.matches(Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"))) {
+                    "GitHub repo must follow owner/repo format."
+                }
+            }
+            val docRef = db.document(path)
+            val existing = docRef.get().await()
+            val payload = mutableMapOf<String, Any>(
+                "latestVersionCode" to latestVersionCode,
+                "latestVersionName" to latestVersionName.trim().take(40),
+                "minimumVersionCode" to minimumVersionCode,
+                "releaseNotes" to releaseNotes.trim().take(800),
+                "releaseUrl" to cleanUrl,
+                "githubRepo" to cleanRepo,
+                "updatedBy" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!existing.exists()) {
+                payload["maintenanceMode"] = false
+                payload["maintenanceMessage"] = "System is currently undergoing scheduled maintenance. Please check back shortly."
+                payload["backupEnabled"] = true
+            }
+            docRef.set(payload, SetOptions.merge()).await()
+            logAuditEvent(
+                ownerId = uid,
+                actorName = auth.currentUser?.displayName?.takeIf { it.isNotBlank() } ?: "Super Admin",
+                actorRole = "SUPER_ADMIN",
+                action = "UPDATE_APP_RELEASE",
+                targetType = "APP_CONFIG",
+                targetId = "system",
+                details = "Published app release v${latestVersionName.trim().ifBlank { "-" }} (build $latestVersionCode, min $minimumVersionCode)"
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -200,29 +312,52 @@ class BillPulseRepository(
         name: String,
         email: String,
         businessName: String,
-        mobile: String
+        mobile: String,
+        licensePlan: LicensePlan = LicensePlan.YEARLY_365,
+        licenseNotes: String = ""
     ): Result<String> {
         val path = "admins"
         return try {
             val uid = requireUserId()
+            requireSuperAdmin()
             val cleanName = name.trim().take(80)
-            val cleanEmail = email.trim().lowercase(Locale.US).take(120)
+            val cleanEmail = GmailValidator.normalize(email).take(120)
             val cleanBusiness = businessName.trim().take(100)
             val cleanMobile = mobile.trim().take(20)
             require(cleanName.length >= 2) { "Admin name must be at least 2 characters." }
-            require(cleanEmail.length >= 3 && cleanEmail.contains("@")) { "Valid Google email is required." }
+            require(GmailValidator.isValidGmailSyntax(cleanEmail)) { "Valid @gmail.com ID is required." }
             require(cleanEmail != SUPER_ADMIN_EMAIL) {
                 "Super Admin Gmail ($SUPER_ADMIN_EMAIL) is unique and cannot be added as a sub-Admin."
             }
             require(cleanBusiness.length >= 2) { "Business name must be at least 2 characters." }
             require(cleanMobile.length >= 5) { "Valid mobile number is required." }
 
-            val duplicateCheck = db.collection(path)
-                .whereEqualTo("email", cleanEmail)
-                .limit(1)
-                .get()
-                .await()
+            val duplicateCheck = try {
+                db.collection(path)
+                    .whereEqualTo("email", cleanEmail)
+                    .limit(1)
+                    .get()
+                    .await()
+            } catch (e: Exception) {
+                val root = extractRootFirestoreError(e)
+                if (root is FirebaseFirestoreException && root.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    // Refresh Firebase ID token in case Super Admin token claims were stale, then retry once
+                    auth.currentUser?.getIdToken(true)?.await()
+                    db.collection(path)
+                        .whereEqualTo("email", cleanEmail)
+                        .limit(1)
+                        .get()
+                        .await()
+                } else {
+                    throw e
+                }
+            }
             require(duplicateCheck.isEmpty) { "An Admin with Gmail '$cleanEmail' already exists." }
+
+            val now = System.currentTimeMillis()
+            val durationDays = licensePlan.durationDays.coerceAtLeast(1)
+            val expiresAt = now + durationDays * MILLIS_PER_DAY
+            val licenseKey = generateLicenseKey()
 
             val docRef = db.collection(path).document()
             val payload = mapOf(
@@ -234,25 +369,55 @@ class BillPulseRepository(
                 "mobile" to cleanMobile,
                 "role" to "ADMIN",
                 "status" to AdminStatus.ACTIVE.name,
+                "licenseKey" to licenseKey,
+                "licensePlan" to licensePlan.name,
+                "licenseStatus" to LicenseStatus.ACTIVE.name,
+                "licenseStartedAtMillis" to now,
+                "licenseExpiresAtMillis" to expiresAt,
+                "licenseNotes" to licenseNotes.trim().take(200),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.set(payload).await()
-            logAuditEvent(
-                ownerId = uid,
-                actorName = auth.currentUser?.displayName ?: "Super Admin",
-                actorRole = "SUPER_ADMIN",
-                action = "ADMIN_CREATED",
-                targetType = "ADMIN",
-                targetId = docRef.id,
-                details = "Authorized Admin $cleanName ($cleanEmail) for $cleanBusiness"
-            )
+            try {
+                docRef.set(payload).await()
+            } catch (e: Exception) {
+                val root = extractRootFirestoreError(e)
+                if (root is FirebaseFirestoreException && root.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    auth.currentUser?.getIdToken(true)?.await()
+                    docRef.set(payload).await()
+                } else {
+                    throw e
+                }
+            }
+            // Audit logging is best-effort and must not turn a successful Admin creation into an error
+            try {
+                logAuditEvent(
+                    ownerId = uid,
+                    actorName = auth.currentUser?.displayName ?: "Super Admin",
+                    actorRole = "SUPER_ADMIN",
+                    action = "ADMIN_CREATED",
+                    targetType = "ADMIN",
+                    targetId = docRef.id,
+                    details = "Authorized Admin $cleanName ($cleanEmail) with $licenseKey (${licensePlan.label})"
+                )
+            } catch (_: Exception) {
+                // Ignored: Admin record is already created
+            }
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
+            val root = extractRootFirestoreError(e)
+            handleFirestoreError(root, OperationType.CREATE, path)
+            val friendly = if (root is FirebaseFirestoreException && root.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                IllegalStateException(
+                    "Unable to authorize Admin: Firestore rejected the request (${root.localizedMessage ?: "PERMISSION_DENIED"}). " +
+                        "Verify you are signed in as $SUPER_ADMIN_EMAIL and that all fields (Name, @gmail.com, Business, Mobile) are valid."
+                )
+            } else {
+                e
+            }
+            Result.failure(friendly)
         }
     }
 
@@ -266,12 +431,13 @@ class BillPulseRepository(
         val path = "admins/${admin.id}"
         return try {
             val uid = requireUserId()
+            requireSuperAdmin()
             val cleanName = name.trim().take(80)
-            val cleanEmail = email.trim().lowercase(Locale.US).take(120)
+            val cleanEmail = GmailValidator.normalize(email).take(120)
             val cleanBusiness = businessName.trim().take(100)
             val cleanMobile = mobile.trim().take(20)
             require(cleanName.length >= 2) { "Admin name must be at least 2 characters." }
-            require(cleanEmail.length >= 3 && cleanEmail.contains("@")) { "Valid Google email is required." }
+            require(GmailValidator.isValidGmailSyntax(cleanEmail)) { "Valid @gmail.com ID is required." }
             require(cleanEmail != SUPER_ADMIN_EMAIL) {
                 "Super Admin Gmail ($SUPER_ADMIN_EMAIL) cannot be assigned to an Admin."
             }
@@ -288,6 +454,7 @@ class BillPulseRepository(
                 require(duplicateCheck.isEmpty) { "Another Admin already uses Gmail '$cleanEmail'." }
             }
 
+            val now = System.currentTimeMillis()
             val updates = mutableMapOf<String, Any>(
                 "name" to cleanName,
                 "email" to cleanEmail,
@@ -295,6 +462,22 @@ class BillPulseRepository(
                 "mobile" to cleanMobile,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            // Backfill license fields for legacy admin records so Firestore validation always succeeds
+            if (admin.licenseKey.isBlank()) {
+                updates["licenseKey"] = generateLicenseKey()
+            }
+            if (admin.licensePlan.isBlank()) {
+                updates["licensePlan"] = LicensePlan.YEARLY_365.name
+            }
+            if (admin.licenseStatus.isBlank()) {
+                updates["licenseStatus"] = LicenseStatus.ACTIVE.name
+            }
+            if (admin.licenseStartedAtMillis <= 0L) {
+                updates["licenseStartedAtMillis"] = now
+            }
+            if (admin.licenseExpiresAtMillis <= 0L) {
+                updates["licenseExpiresAtMillis"] = now + LicensePlan.YEARLY_365.durationDays * MILLIS_PER_DAY
+            }
             if (emailChanged) {
                 updates["adminUid"] = ""
             }
@@ -321,13 +504,21 @@ class BillPulseRepository(
         val path = "admins/${admin.id}"
         return try {
             val uid = requireUserId()
+            requireSuperAdmin()
             val newStatus = if (admin.statusEnum() == AdminStatus.ACTIVE) AdminStatus.INACTIVE else AdminStatus.ACTIVE
-            db.document(path).update(
-                mapOf(
-                    "status" to newStatus.name,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val now = System.currentTimeMillis()
+            val updates = mutableMapOf<String, Any>(
+                "status" to newStatus.name,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (admin.licenseKey.isBlank()) updates["licenseKey"] = generateLicenseKey()
+            if (admin.licensePlan.isBlank()) updates["licensePlan"] = LicensePlan.YEARLY_365.name
+            if (admin.licenseStatus.isBlank()) updates["licenseStatus"] = LicenseStatus.ACTIVE.name
+            if (admin.licenseStartedAtMillis <= 0L) updates["licenseStartedAtMillis"] = now
+            if (admin.licenseExpiresAtMillis <= 0L) {
+                updates["licenseExpiresAtMillis"] = now + LicensePlan.YEARLY_365.durationDays * MILLIS_PER_DAY
+            }
+            db.document(path).update(updates).await()
             logAuditEvent(
                 ownerId = uid,
                 actorName = auth.currentUser?.displayName ?: "Super Admin",
@@ -342,6 +533,151 @@ class BillPulseRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun activateAdminLicense(admin: AdminAccount): Result<Unit> {
+        val path = "admins/${admin.id}"
+        return try {
+            val uid = requireUserId()
+            requireSuperAdmin()
+            val now = System.currentTimeMillis()
+            val plan = admin.licensePlanEnum()
+            val updatedExpiry = if (admin.licenseExpiresAtMillis <= now) {
+                now + plan.durationDays.coerceAtLeast(1) * MILLIS_PER_DAY
+            } else {
+                admin.licenseExpiresAtMillis
+            }
+            val started = if (admin.licenseStartedAtMillis <= 0L) now else admin.licenseStartedAtMillis
+            val key = admin.licenseKey.ifBlank { generateLicenseKey() }
+
+            db.document(path).update(
+                mapOf(
+                    "status" to AdminStatus.ACTIVE.name,
+                    "licenseKey" to key,
+                    "licensePlan" to plan.name,
+                    "licenseStatus" to LicenseStatus.ACTIVE.name,
+                    "licenseStartedAtMillis" to started,
+                    "licenseExpiresAtMillis" to updatedExpiry,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            logAuditEvent(
+                ownerId = uid,
+                actorName = auth.currentUser?.displayName ?: "Super Admin",
+                actorRole = "SUPER_ADMIN",
+                action = "LICENSE_ACTIVATED",
+                targetType = "LICENSE",
+                targetId = admin.id,
+                details = "Activated license $key for ${admin.name} (${admin.email})"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deactivateAdminLicense(admin: AdminAccount): Result<Unit> {
+        val path = "admins/${admin.id}"
+        return try {
+            val uid = requireUserId()
+            requireSuperAdmin()
+            db.document(path).update(
+                mapOf(
+                    "licenseStatus" to LicenseStatus.DEACTIVATED.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            logAuditEvent(
+                ownerId = uid,
+                actorName = auth.currentUser?.displayName ?: "Super Admin",
+                actorRole = "SUPER_ADMIN",
+                action = "LICENSE_DEACTIVATED",
+                targetType = "LICENSE",
+                targetId = admin.id,
+                details = "Deactivated license for ${admin.name} (${admin.email})"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun renewAdminLicense(
+        admin: AdminAccount,
+        plan: LicensePlan,
+        customDays: Int? = null,
+        notes: String = ""
+    ): Result<Unit> {
+        val path = "admins/${admin.id}"
+        return try {
+            val uid = requireUserId()
+            requireSuperAdmin()
+            val days = (customDays ?: plan.durationDays).coerceIn(1, 3650)
+            val now = System.currentTimeMillis()
+            val baseMillis = maxOf(now, admin.licenseExpiresAtMillis)
+            val newExpiry = baseMillis + days * MILLIS_PER_DAY
+            val started = if (admin.licenseStartedAtMillis <= 0L) now else admin.licenseStartedAtMillis
+            val key = admin.licenseKey.ifBlank { generateLicenseKey() }
+
+            val updates = mutableMapOf<String, Any>(
+                "status" to AdminStatus.ACTIVE.name,
+                "licenseKey" to key,
+                "licensePlan" to plan.name,
+                "licenseStatus" to LicenseStatus.ACTIVE.name,
+                "licenseStartedAtMillis" to started,
+                "licenseExpiresAtMillis" to newExpiry,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (notes.isNotBlank()) {
+                updates["licenseNotes"] = notes.trim().take(200)
+            }
+            db.document(path).update(updates).await()
+            logAuditEvent(
+                ownerId = uid,
+                actorName = auth.currentUser?.displayName ?: "Super Admin",
+                actorRole = "SUPER_ADMIN",
+                action = "LICENSE_RENEWED",
+                targetType = "LICENSE",
+                targetId = admin.id,
+                details = "Renewed license $key for ${admin.name} by $days days (${plan.label})"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAdmin(admin: AdminAccount): Result<Unit> {
+        val path = "admins/${admin.id}"
+        return try {
+            val uid = requireUserId()
+            requireSuperAdmin()
+            db.document(path).delete().await()
+            logAuditEvent(
+                ownerId = uid,
+                actorName = auth.currentUser?.displayName ?: "Super Admin",
+                actorRole = "SUPER_ADMIN",
+                action = "ADMIN_DELETED",
+                targetType = "ADMIN",
+                targetId = admin.id,
+                details = "Removed Admin ${admin.name} (${admin.email})"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }
@@ -638,11 +974,32 @@ class BillPulseRepository(
         )
     }
 
-    suspend fun addShop(shopName: String, address: String, phone: String): Result<String> {
+    suspend fun addShop(
+        shopName: String,
+        address: String,
+        phone: String,
+        targetOwnerId: String? = null
+    ): Result<String> {
         val path = "shops"
         return try {
             val uid = requireUserId()
-            val email = requireUserEmail()
+            val ownerScope = targetOwnerId?.takeIf { it.isNotBlank() } ?: uid
+            val email = if (ownerScope == uid) {
+                requireUserEmail()
+            } else {
+                getWorkspaceOnce(ownerScope)?.ownerEmail?.trim()?.lowercase(Locale.US)
+                    ?: db.collection("admins")
+                        .whereEqualTo("adminUid", ownerScope)
+                        .limit(1)
+                        .get()
+                        .await()
+                        .documents
+                        .firstOrNull()
+                        ?.getString("email")
+                        ?.trim()
+                        ?.lowercase(Locale.US)
+                        .orEmpty()
+            }
             val cleanName = shopName.trim().take(80)
             val cleanAddress = address.trim().take(200)
             require(cleanName.length >= 2) { "Shop name must be at least 2 characters." }
@@ -650,19 +1007,22 @@ class BillPulseRepository(
 
             val docRef = db.collection(path).document()
             val payload = mapOf(
-                "ownerId" to uid,
+                "ownerId" to ownerScope,
                 "shopName" to cleanName,
                 "address" to cleanAddress,
                 "phone" to phone.trim().take(24),
                 "status" to ShopStatus.ACTIVE.name,
-                "memberUids" to listOf(uid),
-                "memberEmails" to listOf(email).filter { it.isNotBlank() },
+                "memberUids" to listOf(ownerScope),
+                "memberEmails" to listOf(email, requireUserEmail()).filter { it.isNotBlank() }.distinct(),
+                "deleteRequested" to false,
+                "deleteRequestReason" to "",
+                "deleteRequestedBy" to "",
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             docRef.set(payload).await()
             logAuditEvent(
-                ownerId = uid,
+                ownerId = ownerScope,
                 actorName = auth.currentUser?.displayName ?: "Admin",
                 actorRole = currentActorRole(),
                 action = "SHOP_CREATED",
@@ -766,6 +1126,122 @@ class BillPulseRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun requestShopDelete(shop: Shop, reason: String): Result<Unit> {
+        val path = "shops/${shop.id}"
+        return try {
+            val uid = requireUserId()
+            val shopOwnerId = shop.ownerId.ifBlank { uid }
+            val cleanReason = reason.trim().take(240).ifBlank { "Requested for shop deletion" }
+            db.document(path).update(
+                mapOf(
+                    "deleteRequested" to true,
+                    "deleteRequestReason" to cleanReason,
+                    "deleteRequestedBy" to requireUserEmail(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            logAuditEvent(
+                ownerId = shopOwnerId,
+                actorName = auth.currentUser?.displayName ?: "Admin",
+                actorRole = currentActorRole(),
+                action = "SHOP_DELETE_REQUESTED",
+                targetType = "SHOP",
+                targetId = shop.id,
+                details = "Delete requested for '${shop.shopName}': $cleanReason"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun cancelShopDeleteRequest(shop: Shop): Result<Unit> {
+        val path = "shops/${shop.id}"
+        return try {
+            val uid = requireUserId()
+            val shopOwnerId = shop.ownerId.ifBlank { uid }
+            db.document(path).update(
+                mapOf(
+                    "deleteRequested" to false,
+                    "deleteRequestReason" to "",
+                    "deleteRequestedBy" to "",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            logAuditEvent(
+                ownerId = shopOwnerId,
+                actorName = auth.currentUser?.displayName ?: "Admin",
+                actorRole = currentActorRole(),
+                action = "SHOP_DELETE_REQUEST_CANCELLED",
+                targetType = "SHOP",
+                targetId = shop.id,
+                details = "Cancelled delete request for '${shop.shopName}'"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteShop(shop: Shop): Result<Unit> {
+        val path = "shops/${shop.id}"
+        return try {
+            val uid = requireUserId()
+            val shopOwnerId = shop.ownerId.ifBlank { uid }
+
+            // Mark assigned workers INACTIVE so deleted shop never leaves active workers stranded
+            try {
+                val shopWorkers = db.collection("workers")
+                    .whereEqualTo("ownerId", shopOwnerId)
+                    .whereEqualTo("shopId", shop.id)
+                    .get()
+                    .await()
+                if (!shopWorkers.isEmpty) {
+                    val batch = db.batch()
+                    shopWorkers.documents.forEach { doc ->
+                        batch.update(
+                            doc.reference,
+                            mapOf(
+                                "status" to WorkerStatus.INACTIVE.name,
+                                "shopName" to "${shop.shopName} (Deleted)".take(80),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    batch.commit().await()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Continue shop delete even if worker cleanup is empty
+            }
+
+            db.document(path).delete().await()
+            syncWorkspaceMemberEmails(shopOwnerId)
+            logAuditEvent(
+                ownerId = shopOwnerId,
+                actorName = auth.currentUser?.displayName ?: "Admin",
+                actorRole = currentActorRole(),
+                action = "SHOP_DELETED",
+                targetType = "SHOP",
+                targetId = shop.id,
+                details = "Deleted shop '${shop.shopName}'"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }
@@ -875,11 +1351,11 @@ class BillPulseRepository(
             val uid = requireUserId()
             val shopOwnerId = shop.ownerId.ifBlank { uid }
             val cleanName = name.trim().take(80)
-            val cleanEmail = email.trim().lowercase(Locale.US).take(120)
+            val cleanEmail = GmailValidator.normalize(email).take(120)
             val cleanMobile = mobile.trim().take(20)
             val cleanEmpId = employeeId.trim().uppercase(Locale.US).take(32)
             require(cleanName.length >= 2) { "Worker name must be at least 2 characters." }
-            require(cleanEmail.length >= 3 && cleanEmail.contains("@")) { "Valid Google email is required." }
+            require(GmailValidator.isValidGmailSyntax(cleanEmail)) { "Valid @gmail.com ID is required." }
             require(cleanEmail != SUPER_ADMIN_EMAIL && cleanEmail != requireUserEmail()) {
                 "Super Admin or Admin Gmail cannot be invited as a worker."
             }
@@ -914,6 +1390,9 @@ class BillPulseRepository(
                 "firstLoginDone" to false,
                 "photoUrl" to "",
                 "photoBase64" to "",
+                "deleteRequested" to false,
+                "deleteRequestReason" to "",
+                "deleteRequestedBy" to "",
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -956,21 +1435,26 @@ class BillPulseRepository(
         newShop: Shop,
         name: String,
         email: String,
-        mobile: String
+        mobile: String,
+        employeeId: String = worker.employeeId,
+        joiningDate: String = worker.joiningDate
     ): Result<Unit> {
         val path = "workers/${worker.id}"
         return try {
             val uid = requireUserId()
             val ownerScope = worker.ownerId.ifBlank { uid }
             val cleanName = name.trim().take(80)
-            val cleanEmail = email.trim().lowercase(Locale.US).take(120)
+            val cleanEmail = GmailValidator.normalize(email).take(120)
             val cleanMobile = mobile.trim().take(20)
+            val cleanEmpId = employeeId.trim().uppercase(Locale.US).take(32).ifBlank { worker.employeeId }
+            val cleanJoinDate = joiningDate.trim().take(32).ifBlank { worker.joiningDate.ifBlank { todayString() } }
             require(cleanName.length >= 2) { "Worker name must be at least 2 characters." }
-            require(cleanEmail.length >= 3 && cleanEmail.contains("@")) { "Valid Google email is required." }
+            require(GmailValidator.isValidGmailSyntax(cleanEmail)) { "Valid @gmail.com ID is required." }
             require(cleanEmail != SUPER_ADMIN_EMAIL && cleanEmail != requireUserEmail()) {
                 "Super Admin or Admin Gmail cannot be assigned to a worker."
             }
             require(cleanMobile.length >= 5) { "Valid mobile is required." }
+            require(cleanEmpId.length >= 2) { "Employee ID must be at least 2 characters." }
 
             val emailChanged = cleanEmail != worker.email.trim().lowercase(Locale.US)
             if (emailChanged) {
@@ -986,9 +1470,11 @@ class BillPulseRepository(
             val updates = mutableMapOf<String, Any>(
                 "shopId" to newShop.id,
                 "shopName" to newShop.shopName,
+                "employeeId" to cleanEmpId,
                 "name" to cleanName,
                 "email" to cleanEmail,
                 "mobile" to cleanMobile,
+                "joiningDate" to cleanJoinDate,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (emailChanged) {
@@ -1009,7 +1495,7 @@ class BillPulseRepository(
                 action = "WORKER_UPDATED",
                 targetType = "WORKER",
                 targetId = worker.id,
-                details = "Updated worker $cleanName -> ${newShop.shopName}"
+                details = "Updated worker $cleanName ($cleanEmpId) -> ${newShop.shopName}"
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1061,7 +1547,6 @@ class BillPulseRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
-            // Sync workspace, catalog, and assigned shop memberEmails so deactivated workers lose read access
             syncWorkspaceMemberEmails(ownerScope)
             if (worker.shopId.isNotBlank()) {
                 syncShopMemberEmails(ownerScope, worker.shopId)
@@ -1080,6 +1565,97 @@ class BillPulseRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun requestWorkerDelete(worker: Worker, reason: String): Result<Unit> {
+        val path = "workers/${worker.id}"
+        return try {
+            val uid = requireUserId()
+            val ownerScope = worker.ownerId.ifBlank { uid }
+            val cleanReason = reason.trim().take(240).ifBlank { "Requested for worker removal" }
+            db.document(path).update(
+                mapOf(
+                    "deleteRequested" to true,
+                    "deleteRequestReason" to cleanReason,
+                    "deleteRequestedBy" to requireUserEmail(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            logAuditEvent(
+                ownerId = ownerScope,
+                actorName = auth.currentUser?.displayName ?: "Admin",
+                actorRole = currentActorRole(),
+                action = "WORKER_DELETE_REQUESTED",
+                targetType = "WORKER",
+                targetId = worker.id,
+                details = "Delete requested for ${worker.name} (${worker.email}): $cleanReason"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun cancelWorkerDeleteRequest(worker: Worker): Result<Unit> {
+        val path = "workers/${worker.id}"
+        return try {
+            val uid = requireUserId()
+            val ownerScope = worker.ownerId.ifBlank { uid }
+            db.document(path).update(
+                mapOf(
+                    "deleteRequested" to false,
+                    "deleteRequestReason" to "",
+                    "deleteRequestedBy" to "",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            logAuditEvent(
+                ownerId = ownerScope,
+                actorName = auth.currentUser?.displayName ?: "Admin",
+                actorRole = currentActorRole(),
+                action = "WORKER_DELETE_REQUEST_CANCELLED",
+                targetType = "WORKER",
+                targetId = worker.id,
+                details = "Cancelled delete request for ${worker.name}"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteWorker(worker: Worker): Result<Unit> {
+        val path = "workers/${worker.id}"
+        return try {
+            val uid = requireUserId()
+            val ownerScope = worker.ownerId.ifBlank { uid }
+            db.document(path).delete().await()
+            syncWorkspaceMemberEmails(ownerScope)
+            if (worker.shopId.isNotBlank()) {
+                syncShopMemberEmails(ownerScope, worker.shopId)
+            }
+            logAuditEvent(
+                ownerId = ownerScope,
+                actorName = auth.currentUser?.displayName ?: "Admin",
+                actorRole = currentActorRole(),
+                action = "WORKER_DELETED",
+                targetType = "WORKER",
+                targetId = worker.id,
+                details = "Deleted worker ${worker.name} (${worker.email})"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }
@@ -1124,8 +1700,10 @@ class BillPulseRepository(
                 .toObjects(Worker::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 .filter { it.status == WorkerStatus.ACTIVE.name }
                 .map { it.email.lowercase(Locale.US) }
-            val ownerEmail = requireUserEmail()
-            val allEmails = (workerEmails + ownerEmail).filter { it.isNotBlank() }.distinct().take(50)
+            val workspaceOwnerEmail = getWorkspaceOnce(ownerId)?.ownerEmail?.trim()?.lowercase(Locale.US)
+                ?: requireUserEmail()
+            val allEmails = (workerEmails + workspaceOwnerEmail + SUPER_ADMIN_EMAIL)
+                .filter { it.isNotBlank() }.distinct().take(50)
 
             val items = db.collection("catalog_items")
                 .whereEqualTo("ownerId", ownerId)
@@ -1163,8 +1741,10 @@ class BillPulseRepository(
                 .toObjects(Worker::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 .filter { it.status == WorkerStatus.ACTIVE.name }
                 .map { it.email.trim().lowercase(Locale.US) }
-            val ownerEmail = requireUserEmail()
-            val memberEmails = (activeShopWorkerEmails + ownerEmail).filter { it.isNotBlank() }.distinct().take(50)
+            val workspaceOwnerEmail = getWorkspaceOnce(ownerId)?.ownerEmail?.trim()?.lowercase(Locale.US)
+                ?: requireUserEmail()
+            val memberEmails = (activeShopWorkerEmails + workspaceOwnerEmail + SUPER_ADMIN_EMAIL)
+                .filter { it.isNotBlank() }.distinct().take(50)
             db.collection("shops").document(shopId).update(
                 mapOf(
                     "memberEmails" to memberEmails,
@@ -1400,11 +1980,19 @@ class BillPulseRepository(
         val path = "sales"
         return try {
             val uid = requireUserId()
+            require(shop.statusEnum() == ShopStatus.ACTIVE) {
+                "${shop.shopName} is currently inactive. Billing is paused."
+            }
+            if (worker != null) {
+                require(worker.statusEnum() == WorkerStatus.ACTIVE) {
+                    "Worker account '${worker.name}' is inactive."
+                }
+            }
             val cleanItem = itemName.trim().take(100)
             require(cleanItem.length >= 2) { "Item/Service name must be at least 2 characters." }
             require(quantity in 1..10000) { "Quantity must be between 1 and 10,000." }
-            require(unitPrice >= 0.0) { "Price cannot be negative." }
-            require(discount >= 0.0) { "Discount cannot be negative." }
+            require(unitPrice.isFinite() && unitPrice >= 0.0) { "Price cannot be negative." }
+            require(discount.isFinite() && discount >= 0.0) { "Discount cannot be negative." }
 
             val roundedPrice = roundCurrency(unitPrice)
             val roundedDiscount = roundCurrency(discount)
@@ -1518,19 +2106,150 @@ class BillPulseRepository(
         }
     }
 
+    // --- ADMIN WORKSPACE DATA RESET (PROTECTED BY PARENTAL CONTROL UI) ---
+    suspend fun resetWorkspaceData(
+        ownerId: String,
+        clearSales: Boolean,
+        clearAuditLogs: Boolean,
+        resetWorkerTotals: Boolean,
+        clearArchivedCatalog: Boolean
+    ): Result<DataResetSummary> {
+        return try {
+            val uid = requireUserId()
+            val targetOwnerId = ownerId.ifBlank { uid }
+            require(clearSales || clearAuditLogs || resetWorkerTotals || clearArchivedCatalog) {
+                "Select at least one data category to reset."
+            }
+
+            var deletedSales = 0
+            var deletedLogs = 0
+            var resetWorkers = 0
+            var purgedCatalog = 0
+
+            if (clearSales) {
+                val salesSnap = db.collection("sales")
+                    .whereEqualTo("ownerId", targetOwnerId)
+                    .get()
+                    .await()
+                val chunks = salesSnap.documents.chunked(380)
+                for (chunk in chunks) {
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                    deletedSales += chunk.size
+                }
+            }
+
+            if (resetWorkerTotals) {
+                val workersSnap = db.collection("workers")
+                    .whereEqualTo("ownerId", targetOwnerId)
+                    .get()
+                    .await()
+                val chunks = workersSnap.documents.chunked(380)
+                for (chunk in chunks) {
+                    val batch = db.batch()
+                    chunk.forEach { doc ->
+                        batch.update(
+                            doc.reference,
+                            mapOf(
+                                "totalSales" to 0.0,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    batch.commit().await()
+                    resetWorkers += chunk.size
+                }
+            }
+
+            if (clearArchivedCatalog) {
+                val catalogSnap = db.collection("catalog_items")
+                    .whereEqualTo("ownerId", targetOwnerId)
+                    .whereEqualTo("active", false)
+                    .get()
+                    .await()
+                val chunks = catalogSnap.documents.chunked(380)
+                for (chunk in chunks) {
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                    purgedCatalog += chunk.size
+                }
+            }
+
+            if (clearAuditLogs) {
+                val logsSnap = db.collection("audit_logs")
+                    .whereEqualTo("ownerId", targetOwnerId)
+                    .get()
+                    .await()
+                val chunks = logsSnap.documents.chunked(380)
+                for (chunk in chunks) {
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                    deletedLogs += chunk.size
+                }
+            }
+
+            val summary = DataResetSummary(
+                deletedSalesCount = deletedSales,
+                deletedAuditLogsCount = deletedLogs,
+                resetWorkersCount = resetWorkers,
+                purgedArchivedCatalogCount = purgedCatalog
+            )
+            // Log a fresh audit entry noting the parental-verified reset
+            try {
+                logAuditEvent(
+                    ownerId = targetOwnerId,
+                    actorName = auth.currentUser?.displayName ?: "Admin",
+                    actorRole = currentActorRole(),
+                    action = "WORKSPACE_DATA_RESET",
+                    targetType = "WORKSPACE",
+                    targetId = targetOwnerId,
+                    details = "Reset completed: $deletedSales sales, $deletedLogs logs, $resetWorkers worker totals, $purgedCatalog archived items"
+                )
+            } catch (_: Exception) {
+                // Best-effort audit record
+            }
+            Result.success(summary)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "workspaces/$ownerId")
+            Result.failure(e)
+        }
+    }
+
     companion object {
         const val SUPER_ADMIN_EMAIL = "echo.cloud76@gmail.com"
         const val DEFAULT_ADMIN_EMAIL = SUPER_ADMIN_EMAIL
+        private const val MILLIS_PER_DAY = 86_400_000L
 
         fun todayString(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         fun monthString(): String = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
 
-        fun roundCurrency(value: Double): Double =
-            kotlin.math.round(value * 100.0) / 100.0
+        fun generateLicenseKey(): String {
+            val year = SimpleDateFormat("yy", Locale.US).format(Date())
+            val block1 = (1000..9999).random()
+            val block2 = (1000..9999).random()
+            return "BP-$year-$block1-$block2"
+        }
+
+        fun formatEpochDate(epochMillis: Long): String {
+            if (epochMillis <= 0L) return "Standard"
+            return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(epochMillis))
+        }
+
+        fun roundCurrency(value: Double): Double {
+            if (!value.isFinite()) return 0.0
+            return kotlin.math.round(value * 100.0) / 100.0
+        }
 
         fun calculateNetBillAmount(quantity: Int, unitPrice: Double, discount: Double): Double {
-            val gross = quantity.coerceAtLeast(0) * unitPrice.coerceAtLeast(0.0)
-            return roundCurrency((gross - discount.coerceAtLeast(0.0)).coerceAtLeast(0.0))
+            val safePrice = if (unitPrice.isFinite()) unitPrice.coerceAtLeast(0.0) else 0.0
+            val safeDiscount = if (discount.isFinite()) discount.coerceAtLeast(0.0) else 0.0
+            val gross = quantity.coerceAtLeast(0) * safePrice
+            return roundCurrency((gross - safeDiscount).coerceAtLeast(0.0))
         }
 
         fun generateBillNumber(shopName: String): String {

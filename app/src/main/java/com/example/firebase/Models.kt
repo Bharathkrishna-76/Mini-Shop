@@ -42,6 +42,30 @@ enum class AdminStatus(val label: String) {
     }
 }
 
+enum class LicensePlan(val label: String, val durationDays: Int) {
+    MONTHLY_30("1 Month (30d)", 30),
+    QUARTERLY_90("3 Months (90d)", 90),
+    HALF_YEAR_180("6 Months (180d)", 180),
+    YEARLY_365("1 Year (365d)", 365),
+    CUSTOM("Custom", 30);
+
+    companion object {
+        fun fromRaw(raw: String): LicensePlan =
+            entries.firstOrNull { it.name == raw } ?: YEARLY_365
+    }
+}
+
+enum class LicenseStatus(val label: String) {
+    ACTIVE("License Active"),
+    DEACTIVATED("License Off"),
+    EXPIRED("Expired");
+
+    companion object {
+        fun fromRaw(raw: String): LicenseStatus =
+            entries.firstOrNull { it.name == raw } ?: ACTIVE
+    }
+}
+
 enum class CatalogCategory(val label: String) {
     SERVICES("Services"),
     PRODUCTS("Products"),
@@ -72,6 +96,12 @@ data class AppConfig(
     val maintenanceMessage: String = "System is currently undergoing scheduled maintenance. Please check back shortly.",
     val backupEnabled: Boolean = true,
     val lastBackupDate: String = "",
+    val latestVersionCode: Int = 0,
+    val latestVersionName: String = "",
+    val minimumVersionCode: Int = 0,
+    val releaseNotes: String = "",
+    val releaseUrl: String = "",
+    val githubRepo: String = "",
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -88,10 +118,36 @@ data class AdminAccount(
     val mobile: String = "",
     val role: String = "ADMIN",
     val status: String = AdminStatus.ACTIVE.name,
+    val licenseKey: String = "",
+    val licensePlan: String = LicensePlan.YEARLY_365.name,
+    val licenseStatus: String = LicenseStatus.ACTIVE.name,
+    val licenseStartedAtMillis: Long = 0L,
+    val licenseExpiresAtMillis: Long = 0L,
+    val licenseNotes: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun statusEnum(): AdminStatus = AdminStatus.fromRaw(status)
+    fun licensePlanEnum(): LicensePlan = LicensePlan.fromRaw(licensePlan)
+    fun licenseStatusEnum(): LicenseStatus = LicenseStatus.fromRaw(licenseStatus)
+
+    fun effectiveLicenseStatus(nowMillis: Long = System.currentTimeMillis()): LicenseStatus {
+        val stored = licenseStatusEnum()
+        if (stored == LicenseStatus.DEACTIVATED) return LicenseStatus.DEACTIVATED
+        if (stored == LicenseStatus.EXPIRED) return LicenseStatus.EXPIRED
+        if (licenseExpiresAtMillis <= 0L || nowMillis >= licenseExpiresAtMillis) return LicenseStatus.EXPIRED
+        return LicenseStatus.ACTIVE
+    }
+
+    fun daysRemaining(nowMillis: Long = System.currentTimeMillis()): Int {
+        if (licenseExpiresAtMillis <= 0L) return 0
+        val diff = licenseExpiresAtMillis - nowMillis
+        if (diff <= 0L) return 0
+        return kotlin.math.ceil(diff / 86_400_000.0).toInt().coerceAtLeast(1)
+    }
+
+    fun isAccessAllowed(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        statusEnum() == AdminStatus.ACTIVE && effectiveLicenseStatus(nowMillis) == LicenseStatus.ACTIVE
 }
 
 @Keep
@@ -121,6 +177,9 @@ data class Shop(
     val status: String = ShopStatus.ACTIVE.name,
     val memberUids: List<String> = emptyList(),
     val memberEmails: List<String> = emptyList(),
+    val deleteRequested: Boolean = false,
+    val deleteRequestReason: String = "",
+    val deleteRequestedBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -147,6 +206,9 @@ data class Worker(
     val firstLoginDone: Boolean = false,
     val photoUrl: String = "",
     val photoBase64: String = "",
+    val deleteRequested: Boolean = false,
+    val deleteRequestReason: String = "",
+    val deleteRequestedBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {

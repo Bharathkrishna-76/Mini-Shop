@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -48,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.firebase.AppConfig
 import com.example.firebase.AuditLog
 import com.example.firebase.Workspace
@@ -56,6 +59,10 @@ import com.example.ui.components.GlassCard
 import com.example.ui.components.GradientHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.responsiveHorizontalPadding
+import com.example.update.AppUpdateChecker
+import com.example.update.AppUpdateReport
+import com.example.update.AppUpdateSettingsSection
+import com.example.update.SuperAdminReleaseConfigDialog
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -69,15 +76,43 @@ fun AdminControlScreen(
     onToggleGlobalKillSwitch: (Boolean, String) -> Unit,
     onRunDailyBackup: () -> Unit,
     isSuperAdmin: Boolean = true,
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    updateReport: AppUpdateReport? = null,
+    isCheckingUpdate: Boolean = false,
+    onCheckUpdate: (() -> Unit)? = null,
+    onPublishReleaseInfo: ((Int, String, Int, String, String, String) -> Unit)? = null,
+    onResetWorkspaceData: ((DataResetSelection) -> Unit)? = null
 ) {
     val customColors = LocalBillPulseColors.current
-    var maintenanceMessage by remember(workspace.maintenanceMessage) {
-        mutableStateOf(workspace.maintenanceMessage)
+    var maintenanceMessage by remember(workspace.maintenanceMessage, appConfig.maintenanceMessage, isSuperAdmin) {
+        mutableStateOf(
+            if (isSuperAdmin && appConfig.maintenanceMessage.isNotBlank()) appConfig.maintenanceMessage
+            else workspace.maintenanceMessage
+        )
     }
     var showGlobalKillConfirm by remember { mutableStateOf(false) }
+    var showReleaseEditor by remember { mutableStateOf(false) }
+    var showDataResetDialog by remember { mutableStateOf(false) }
     var auditQuery by remember { mutableStateOf("") }
     val timeFormatter = remember { SimpleDateFormat("MMM dd, HH:mm", Locale.US) }
+    val effectiveReport = updateReport ?: remember(appConfig) {
+        AppUpdateChecker.evaluateAppUpdateStatus(appConfig = appConfig)
+    }
+
+    if (showReleaseEditor && isSuperAdmin && onPublishReleaseInfo != null) {
+        SuperAdminReleaseConfigDialog(
+            currentConfig = appConfig,
+            onSave = onPublishReleaseInfo,
+            onDismiss = { showReleaseEditor = false }
+        )
+    }
+
+    if (showDataResetDialog && onResetWorkspaceData != null) {
+        DataResetParentalDialog(
+            onConfirmReset = onResetWorkspaceData,
+            onDismiss = { showDataResetDialog = false }
+        )
+    }
 
     val filteredLogs = remember(auditLogs, auditQuery) {
         val q = auditQuery.trim().lowercase()
@@ -94,6 +129,15 @@ fun AdminControlScreen(
         val nextEnabled = !appConfig.maintenanceMode
         AlertDialog(
             onDismissRequest = { showGlobalKillConfirm = false },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 520.dp)
+                .safeDrawingPadding()
+                .padding(horizontal = 24.dp, vertical = 16.dp),
             icon = {
                 Icon(
                     Icons.Filled.Warning,
@@ -154,7 +198,9 @@ fun AdminControlScreen(
             LazyColumn(
                 contentPadding = PaddingValues(horizontal = hPad, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("admin_control_list")
             ) {
                 item {
                     GlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -162,6 +208,7 @@ fun AdminControlScreen(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            val primaryKillActive = if (isSuperAdmin) appConfig.maintenanceMode else workspace.maintenanceMode
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -174,30 +221,43 @@ fun AdminControlScreen(
                                     Icon(
                                         Icons.Filled.PowerSettingsNew,
                                         contentDescription = null,
-                                        tint = if (workspace.maintenanceMode) MaterialTheme.colorScheme.error else customColors.success
+                                        tint = if (primaryKillActive) MaterialTheme.colorScheme.error else customColors.success
                                     )
                                     Spacer(Modifier.width(8.dp))
                                     Column {
-                                        Text("Remote Kill-Switch", style = MaterialTheme.typography.titleMedium)
                                         Text(
-                                            text = if (workspace.maintenanceMode) "Workers blocked in maintenance mode" else "All shops operational",
+                                            text = if (isSuperAdmin) "Global Remote Kill-Switch (All Phones)" else "Remote Kill-Switch",
+                                            style = MaterialTheme.typography.titleMedium
+                                        )
+                                        Text(
+                                            text = when {
+                                                isSuperAdmin && appConfig.maintenanceMode -> "ALL other Admin & Worker devices locked"
+                                                isSuperAdmin -> "Platform active across all devices"
+                                                workspace.maintenanceMode -> "Workers blocked in maintenance mode"
+                                                else -> "All shops operational"
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = if (primaryKillActive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 Switch(
-                                    checked = workspace.maintenanceMode,
+                                    checked = primaryKillActive,
                                     onCheckedChange = { enabled ->
-                                        onToggleWorkspaceMaintenance(enabled, maintenanceMessage)
+                                        if (isSuperAdmin) {
+                                            onToggleGlobalKillSwitch(enabled, maintenanceMessage)
+                                            onToggleWorkspaceMaintenance(enabled, maintenanceMessage)
+                                        } else {
+                                            onToggleWorkspaceMaintenance(enabled, maintenanceMessage)
+                                        }
                                     },
                                     modifier = Modifier.testTag("workspace_killswitch_toggle")
                                 )
                             }
                             OutlinedTextField(
                                 value = maintenanceMessage,
-                                onValueChange = { maintenanceMessage = it },
+                                onValueChange = { if (it.length <= 300) maintenanceMessage = it },
                                 label = { Text("Maintenance Banner Message") },
                                 maxLines = 2,
                                 modifier = Modifier.fillMaxWidth()
@@ -216,7 +276,7 @@ fun AdminControlScreen(
                                 ) {
                                     Text(
                                         text = if (appConfig.maintenanceMode) "Disable Global System Kill-Switch"
-                                        else "Toggle Global System Kill-Switch",
+                                        else "Enable Global Kill-Switch (All Devices)",
                                         textAlign = TextAlign.Center
                                     )
                                 }
@@ -231,14 +291,14 @@ fun AdminControlScreen(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f, fill = false)
                                 ) {
                                     Icon(Icons.Filled.Backup, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                     Spacer(Modifier.width(8.dp))
@@ -252,7 +312,6 @@ fun AdminControlScreen(
                                         )
                                     }
                                 }
-                                Spacer(Modifier.width(8.dp))
                                 StatusPill(text = "Spark Plan", color = customColors.success)
                             }
                             Button(
@@ -266,6 +325,26 @@ fun AdminControlScreen(
                                 Text("Verify & Log Daily Backup", textAlign = TextAlign.Center)
                             }
                         }
+                    }
+                }
+
+                item {
+                    AppUpdateSettingsSection(
+                        report = effectiveReport,
+                        isChecking = isCheckingUpdate,
+                        onCheckNow = { onCheckUpdate?.invoke() },
+                        isSuperAdmin = isSuperAdmin,
+                        onOpenReleaseEditor = if (isSuperAdmin && onPublishReleaseInfo != null) {
+                            { showReleaseEditor = true }
+                        } else null
+                    )
+                }
+
+                if (onResetWorkspaceData != null) {
+                    item {
+                        AdminDataResetCard(
+                            onOpenResetDialog = { showDataResetDialog = true }
+                        )
                     }
                 }
 

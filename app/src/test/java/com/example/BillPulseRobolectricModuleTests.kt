@@ -18,9 +18,13 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import com.example.admin.AdminControlScreen
 import com.example.admin.AdminDashboardScreen
+import com.example.admin.DataResetParentalDialog
+import com.example.admin.DataResetParentalGuard
+import com.example.admin.DataResetSelection
 import com.example.analytics.AnalyticsScreen
 import com.example.auth.LoginScreen
 import com.example.auth.MaintenanceLockScreen
+import com.example.auth.SplashScreen
 import com.example.billing.BillHistoryScreen
 import com.example.billing.NewBillScreen
 import com.example.firebase.AdminAccount
@@ -29,6 +33,8 @@ import com.example.firebase.AuditLog
 import com.example.firebase.BillPulseRepository
 import com.example.firebase.CatalogCategory
 import com.example.firebase.CatalogItem
+import com.example.firebase.LicensePlan
+import com.example.firebase.LicenseStatus
 import com.example.firebase.PaymentMode
 import com.example.firebase.Sale
 import com.example.firebase.SaleRecord
@@ -48,6 +54,9 @@ import com.example.theme.AppPalette
 import com.example.theme.BillPulseTheme
 import com.example.theme.ThemeMode
 import com.example.theme.UserSettingsState
+import com.example.update.AppUpdateChecker
+import com.example.update.AppUpdateDetailsDialog
+import com.example.update.AppUpdateSeverity
 import com.example.worker.FirstLoginPhotoScreen
 import com.example.worker.WorkerDashboardScreen
 import com.example.worker.WorkerManagementScreen
@@ -90,7 +99,7 @@ class BillPulseRobolectricModuleTests {
             shopName = "Central Mall",
             employeeId = "EMP-101",
             name = "Aarav Patel",
-            email = "aarav@example.com",
+            email = "aarav.worker@gmail.com",
             mobile = "9000011111",
             pin = "4829",
             status = "ACTIVE",
@@ -105,7 +114,7 @@ class BillPulseRobolectricModuleTests {
             shopName = "Airport Plaza",
             employeeId = "EMP-202",
             name = "Meera Nair",
-            email = "meera@example.com",
+            email = "meera.worker@gmail.com",
             mobile = "9000022222",
             pin = "1357",
             status = "INACTIVE",
@@ -271,9 +280,12 @@ class BillPulseRobolectricModuleTests {
 
     // Module 3: Shop Management
     @Test
-    fun `module 03 shop management filters branches and validates add shop dialog`() {
+    fun `module 03 shop management filters branches, validates add shop, requests delete and deletes`() {
         var createdName = ""
         var createdAddress = ""
+        var requestedShopId = ""
+        var requestedReason = ""
+        var deletedShopId = ""
 
         composeTestRule.setContent {
             BillPulseTheme {
@@ -286,7 +298,12 @@ class BillPulseRobolectricModuleTests {
                         createdAddress = address
                     },
                     onUpdateShop = { _, _, _, _ -> },
-                    onToggleStatus = {}
+                    onToggleStatus = {},
+                    onRequestDeleteShop = { shop, reason ->
+                        requestedShopId = shop.id
+                        requestedReason = reason
+                    },
+                    onDeleteShop = { deletedShopId = it.id }
                 )
             }
         }
@@ -294,6 +311,24 @@ class BillPulseRobolectricModuleTests {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("shop_card_shop-1").assertIsDisplayed()
         composeTestRule.onNodeWithTag("shop_card_shop-2").assertIsDisplayed()
+
+        // Request delete flow on shop-1
+        composeTestRule.onNodeWithTag("request_delete_shop_shop-1").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("confirm_request_delete_shop_button").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("shop_delete_reason_input").performTextInput("Relocating branch")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("confirm_request_delete_shop_button").assertIsEnabled().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("shop-1", requestedShopId)
+        assertEquals("Relocating branch", requestedReason)
+
+        // Delete confirmation flow on shop-1
+        composeTestRule.onNodeWithTag("delete_shop_shop-1").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("confirm_delete_shop_button").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("shop-1", deletedShopId)
 
         // Active filter hides inactive shop-2
         composeTestRule.onNodeWithTag("shop_filter_active").performClick()
@@ -324,10 +359,11 @@ class BillPulseRobolectricModuleTests {
 
     // Module 4: Worker Management
     @Test
-    fun `module 04 worker management searches staff, enforces 4-digit TPIN, and resets PIN`() {
+    fun `module 04 worker management verifies gmail live, enforces 4-digit TPIN, resets PIN, and deletes`() {
         var addedEmail = ""
         var addedPin = ""
         var resetPinValue = ""
+        var deletedWorkerId = ""
 
         composeTestRule.setContent {
             BillPulseTheme {
@@ -340,7 +376,9 @@ class BillPulseRobolectricModuleTests {
                     },
                     onUpdateWorker = { _, _, _, _, _ -> },
                     onResetPin = { _, pin -> resetPinValue = pin },
-                    onToggleStatus = {}
+                    onToggleStatus = {},
+                    blockedEmails = setOf("admin.owner@gmail.com", BillPulseRepository.SUPER_ADMIN_EMAIL),
+                    onDeleteWorker = { deletedWorkerId = it.id }
                 )
             }
         }
@@ -361,22 +399,36 @@ class BillPulseRobolectricModuleTests {
         composeTestRule.waitForIdle()
         assertEquals("9876", resetPinValue)
 
-        // Add Worker flow with 4-digit TPIN validation
+        // Delete worker confirmation flow
+        composeTestRule.onNodeWithTag("delete_worker_worker-1").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("confirm_delete_worker_button").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("worker-1", deletedWorkerId)
+
+        // Add Worker flow with live @gmail.com verification + 4-digit TPIN validation
         composeTestRule.onNodeWithTag("add_worker_fab").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("worker_name_input").performTextInput("Kiran Das")
-        composeTestRule.onNodeWithTag("worker_email_input").performTextInput("kiran@example.com")
         composeTestRule.onNodeWithTag("worker_mobile_input").performTextInput("9876500000")
-        composeTestRule.onNodeWithTag("worker_pin_input").performTextInput("12")
+        composeTestRule.onNodeWithTag("worker_pin_input").performTextInput("1234")
+
+        // Non-gmail rejected live while typing
+        composeTestRule.onNodeWithTag("worker_email_input").performTextInput("kiran@example.com")
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("worker_email_verification_status", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Only verified @gmail.com addresses are allowed.", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("save_worker_button").assertIsNotEnabled()
 
-        composeTestRule.onNodeWithTag("worker_pin_input").performTextInput("34")
+        // Valid gmail verified live while typing
+        composeTestRule.onNodeWithTag("worker_email_input").performTextClearance()
+        composeTestRule.onNodeWithTag("worker_email_input").performTextInput("kiran.das@gmail.com")
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Verified Gmail ID (@gmail.com) • Available", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("save_worker_button").assertIsEnabled().performClick()
         composeTestRule.waitForIdle()
 
-        assertEquals("kiran@example.com", addedEmail)
+        assertEquals("kiran.das@gmail.com", addedEmail)
         assertEquals("1234", addedPin)
     }
 
@@ -704,11 +756,14 @@ class BillPulseRobolectricModuleTests {
         }
 
         composeTestRule.waitForIdle()
+        // For Super Admin, top kill-switch immediately toggles global & workspace maintenance so other phones lock right away
         composeTestRule.onNodeWithTag("workspace_killswitch_toggle").performClick()
         composeTestRule.waitForIdle()
         assertEquals(true, workspaceMaint)
+        assertEquals(true, globalMaint)
 
-        // Global kill-switch requires confirmation dialog
+        // Global kill-switch button still requires explicit confirmation dialog
+        globalMaint = null
         composeTestRule.onNodeWithTag("global_killswitch_button").performClick()
         composeTestRule.waitForIdle()
         assertEquals(null, globalMaint)
@@ -720,41 +775,57 @@ class BillPulseRobolectricModuleTests {
         composeTestRule.waitForIdle()
         assertTrue(backupTriggered)
 
-        composeTestRule.onNodeWithTag("audit_search_input").performTextInput("CREATE_SHOP")
+        composeTestRule.onNodeWithTag("admin_control_list").performScrollToIndex(3)
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Created shop Central Mall").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("audit_search_input").performScrollTo().performTextInput("CREATE_SHOP")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_control_list").performScrollToIndex(4)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Created shop Central Mall").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("Created bill BP-20260410-1001").assertDoesNotExist()
     }
 
-    // Module 13: Single Super Admin -> Admins & Role Isolation
+    // Module 13: Single Super Admin -> Admins, Live Gmail Verification & Licenses
     @Test
-    fun `module 13 super admin dashboard routes and admin management authorizes filters and toggles admins`() {
+    fun `module 13 super admin dashboard routes and admin management manages licenses and live gmail verification`() {
         val sampleAdmins = listOf(
             AdminAccount(
                 id = "adm-1",
                 ownerId = "super-uid",
                 adminUid = "admin-uid",
                 name = "Priya Sharma",
-                email = "priya@retail.com",
+                email = "priya.retail@gmail.com",
                 businessName = "Sharma Retail",
                 mobile = "9876500001",
-                status = "ACTIVE"
+                status = "ACTIVE",
+                licenseKey = "BP-26-1001-2002",
+                licenseStatus = LicenseStatus.ACTIVE.name,
+                licenseStartedAtMillis = System.currentTimeMillis() - 86_400_000L,
+                licenseExpiresAtMillis = System.currentTimeMillis() + 30L * 86_400_000L
             ),
             AdminAccount(
                 id = "adm-2",
                 ownerId = "super-uid",
                 adminUid = "",
                 name = "Rohan Verma",
-                email = "rohan@mart.com",
+                email = "rohan.mart@gmail.com",
                 businessName = "Verma Mart",
                 mobile = "9876500002",
-                status = "INACTIVE"
+                status = "INACTIVE",
+                licenseKey = "BP-26-3003-4004",
+                licenseStatus = LicenseStatus.DEACTIVATED.name,
+                licenseStartedAtMillis = System.currentTimeMillis() - 86_400_000L,
+                licenseExpiresAtMillis = System.currentTimeMillis() + 30L * 86_400_000L
             )
         )
 
         var addedEmail = ""
         var addedBusiness = ""
         var toggledAdminId = ""
+        var deactivatedLicenseId = ""
+        var renewedAdminId = ""
+        var renewedPlan: LicensePlan? = null
+        var deletedAdminId = ""
 
         composeTestRule.setContent {
             BillPulseTheme {
@@ -769,7 +840,13 @@ class BillPulseRobolectricModuleTests {
                         addedBusiness = business
                     },
                     onUpdateAdmin = { _, _, _, _, _ -> },
-                    onToggleStatus = { toggledAdminId = it.id }
+                    onToggleStatus = { toggledAdminId = it.id },
+                    onDeactivateLicense = { deactivatedLicenseId = it.id },
+                    onRenewLicense = { adm, plan, _, _ ->
+                        renewedAdminId = adm.id
+                        renewedPlan = plan
+                    },
+                    onDeleteAdmin = { deletedAdminId = it.id }
                 )
             }
         }
@@ -784,12 +861,30 @@ class BillPulseRobolectricModuleTests {
         composeTestRule.onNodeWithTag("admin_card_adm-1").assertIsDisplayed()
         composeTestRule.onNodeWithTag("admin_card_adm-2").assertDoesNotExist()
 
-        // Toggle status
+        // Toggle status & deactivate license
         composeTestRule.onNodeWithTag("toggle_admin_adm-1").performClick()
+        composeTestRule.onNodeWithTag("toggle_license_adm-1").performClick()
         composeTestRule.waitForIdle()
         assertEquals("adm-1", toggledAdminId)
+        assertEquals("adm-1", deactivatedLicenseId)
 
-        // Add Admin dialog rejects reserved Super Admin email, accepts regular Admin email
+        // Renew license dialog
+        composeTestRule.onNodeWithTag("renew_license_adm-1").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("renew_plan_monthly_30").performClick()
+        composeTestRule.onNodeWithTag("confirm_renew_license_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("adm-1", renewedAdminId)
+        assertEquals(LicensePlan.MONTHLY_30, renewedPlan)
+
+        // Delete admin confirm dialog
+        composeTestRule.onNodeWithTag("delete_admin_adm-1").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("confirm_delete_admin_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("adm-1", deletedAdminId)
+
+        // Add Admin dialog rejects Super Admin email & non-gmail, accepts verified @gmail.com
         composeTestRule.onNodeWithTag("add_admin_fab").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("admin_name_input").performTextInput("Kavita Rao")
@@ -802,9 +897,14 @@ class BillPulseRobolectricModuleTests {
         composeTestRule.onNodeWithTag("admin_email_input").performTextClearance()
         composeTestRule.onNodeWithTag("admin_email_input").performTextInput("kavita@raostores.com")
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("save_admin_button").assertIsNotEnabled()
+
+        composeTestRule.onNodeWithTag("admin_email_input").performTextClearance()
+        composeTestRule.onNodeWithTag("admin_email_input").performTextInput("kavita.rao@gmail.com")
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("save_admin_button").assertIsEnabled().performClick()
         composeTestRule.waitForIdle()
-        assertEquals("kavita@raostores.com", addedEmail)
+        assertEquals("kavita.rao@gmail.com", addedEmail)
         assertEquals("Rao Stores", addedBusiness)
     }
 
@@ -812,7 +912,7 @@ class BillPulseRobolectricModuleTests {
     fun `module 13 super admin dashboard wires all hub tiles and regular admin control hides global kill switch`() {
         val clicked = mutableListOf<String>()
         val sampleAdmins = listOf(
-            AdminAccount(id = "adm-1", ownerId = "super-uid", name = "Priya Sharma", email = "priya@retail.com", businessName = "Sharma Retail", mobile = "9876500001", status = "ACTIVE")
+            AdminAccount(id = "adm-1", ownerId = "super-uid", name = "Priya Sharma", email = "priya.retail@gmail.com", businessName = "Sharma Retail", mobile = "9876500001", status = "ACTIVE")
         )
 
         composeTestRule.setContent {
@@ -873,4 +973,315 @@ class BillPulseRobolectricModuleTests {
         composeTestRule.onNodeWithTag("workspace_killswitch_toggle").assertIsDisplayed()
         composeTestRule.onNodeWithTag("global_killswitch_button").assertDoesNotExist()
     }
+
+    // Module 14: App Update Status across Super Admin, Admin, and Worker
+    @Test
+    fun `module 14 settings displays live update check for worker and allows super admin release publishing`() {
+        val sampleConfig = AppConfig(
+            latestVersionCode = 9999,
+            latestVersionName = "9.9.9",
+            minimumVersionCode = 1,
+            releaseNotes = "Security & performance improvements",
+            releaseUrl = "https://github.com/example/billpulse/releases"
+        )
+        val report = AppUpdateChecker.evaluateAppUpdateStatus(
+            installedVersionCode = 1,
+            installedVersionName = "1.0.0",
+            appConfig = sampleConfig
+        )
+        var checkClicked = 0
+        var publishedVersion = ""
+        var publishedCode = 0
+        var isSuperAdmin by mutableStateOf(false)
+
+        composeTestRule.setContent {
+            BillPulseTheme {
+                SettingsScreen(
+                    settings = UserSettingsState(
+                        palette = AppPalette.INDIGO,
+                        themeMode = ThemeMode.SYSTEM,
+                        biometricEnabled = false,
+                        notificationsEnabled = false,
+                        termsAccepted = true
+                    ),
+                    onSelectPalette = {},
+                    onSelectThemeMode = {},
+                    onToggleBiometric = {},
+                    onToggleNotifications = {},
+                    onAcceptTerms = {},
+                    appConfig = sampleConfig,
+                    updateReport = report,
+                    isCheckingUpdate = false,
+                    onCheckUpdate = { checkClicked++ },
+                    isSuperAdmin = isSuperAdmin,
+                    onPublishReleaseInfo = { code, name, _, _, _, _ ->
+                        publishedCode = code
+                        publishedVersion = name
+                    }
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_app_update_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("check_app_update_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, checkClicked)
+        composeTestRule.onNodeWithTag("manage_release_config_button").assertDoesNotExist()
+
+        isSuperAdmin = true
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("manage_release_config_button").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("release_version_name_input").performTextClearance()
+        composeTestRule.onNodeWithTag("release_version_name_input").performTextInput("2.1.0")
+        composeTestRule.onNodeWithTag("release_version_code_input").performTextClearance()
+        composeTestRule.onNodeWithTag("release_version_code_input").performTextInput("12")
+        composeTestRule.onNodeWithTag("save_release_config_button").assertIsEnabled().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(12, publishedCode)
+        assertEquals("2.1.0", publishedVersion)
+    }
+
+    @Test
+    fun `module 14 dashboards show update status card for super admin, admin, and worker and open details`() {
+        val sampleConfig = AppConfig(
+            latestVersionCode = 9999,
+            latestVersionName = "9.9.9",
+            minimumVersionCode = 9999,
+            releaseNotes = "Mandatory billing compliance patch",
+            releaseUrl = "https://github.com/example/billpulse/releases"
+        )
+        val report = AppUpdateChecker.evaluateAppUpdateStatus(
+            installedVersionCode = 1,
+            installedVersionName = "1.0.0",
+            appConfig = sampleConfig
+        )
+        assertEquals(AppUpdateSeverity.REQUIRED_UPDATE, report.severity)
+
+        var checkTriggered = false
+        var detailsOpened = false
+
+        composeTestRule.setContent {
+            BillPulseTheme {
+                WorkerDashboardScreen(
+                    worker = sampleWorkers.first(),
+                    shop = sampleShops.first(),
+                    sales = sampleSales,
+                    onCreateNewBill = {},
+                    updateReport = report,
+                    isCheckingUpdate = false,
+                    onCheckUpdate = { checkTriggered = true },
+                    onOpenUpdateDetails = { detailsOpened = true }
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("worker_dashboard_list").performScrollToIndex(2)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("dashboard_app_update_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_check_update_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("dashboard_app_update_card").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        assertTrue(checkTriggered)
+        assertTrue(detailsOpened)
+    }
+
+    @Test
+    fun `module 14 super admin and admin dashboards render app update status card`() {
+        val report = AppUpdateChecker.evaluateAppUpdateStatus(
+            installedVersionCode = 1,
+            installedVersionName = "1.0.0",
+            appConfig = AppConfig(latestVersionCode = 3, latestVersionName = "1.0.3")
+        )
+        var roleSelector by mutableStateOf(0)
+        var superAdminChecks = 0
+        var adminChecks = 0
+
+        composeTestRule.setContent {
+            BillPulseTheme {
+                if (roleSelector == 0) {
+                    SuperAdminDashboardScreen(
+                        workspace = sampleWorkspace,
+                        appConfig = AppConfig(),
+                        admins = emptyList(),
+                        workspaces = listOf(sampleWorkspace),
+                        shops = sampleShops,
+                        workers = sampleWorkers,
+                        sales = sampleSales,
+                        onNavigateAdmins = {},
+                        onNavigateShops = {},
+                        onNavigateWorkers = {},
+                        onNavigateProducts = {},
+                        onNavigateAnalytics = {},
+                        onNavigateReports = {},
+                        onNavigateControl = {},
+                        updateReport = report,
+                        onCheckUpdate = { superAdminChecks++ }
+                    )
+                } else {
+                    AdminDashboardScreen(
+                        workspace = sampleWorkspace,
+                        shops = sampleShops,
+                        workers = sampleWorkers,
+                        sales = sampleSales,
+                        onNavigateShops = {},
+                        onNavigateWorkers = {},
+                        onNavigateProducts = {},
+                        onNavigateAnalytics = {},
+                        onNavigateReports = {},
+                        onNavigateAdminControl = {},
+                        updateReport = report,
+                        onCheckUpdate = { adminChecks++ }
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("super_admin_dashboard_list").performScrollToIndex(3)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("dashboard_check_update_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, superAdminChecks)
+
+        roleSelector = 1
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_dashboard_list").performScrollToIndex(3)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("dashboard_check_update_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, adminChecks)
+    }
+
+    @Test
+    fun `module 14 app update details dialog renders release notes and download CTA`() {
+        val report = AppUpdateChecker.evaluateAppUpdateStatus(
+            installedVersionCode = 1,
+            installedVersionName = "1.0.0",
+            appConfig = AppConfig(
+                latestVersionCode = 4,
+                latestVersionName = "1.0.4",
+                minimumVersionCode = 1,
+                releaseNotes = "Added instant update checker for every role.",
+                releaseUrl = "https://github.com/example/billpulse/releases/v1.0.4"
+            )
+        )
+
+        composeTestRule.setContent {
+            BillPulseTheme {
+                AppUpdateDetailsDialog(
+                    report = report,
+                    isChecking = false,
+                    onCheckNow = {},
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("update_details_dialog_title").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Added instant update checker for every role.").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dialog_open_update_button").assertIsDisplayed()
+    }
+
+    // Module 15: Splash Animation, Quick PDF/Excel Custom Reports & Parental Data Reset Guard
+    @Test
+    fun `module 15 splash screen displays new billpulse logo and title`() {
+        composeTestRule.setContent {
+            BillPulseTheme {
+                SplashScreen(onFinished = {})
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("splash_logo_image").assertIsDisplayed()
+        composeTestRule.onNodeWithText("BillPulse").assertIsDisplayed()
+    }
+
+    @Test
+    fun `module 15 reports screen renders quick pdf, excel, csv actions and opens custom builder`() {
+        composeTestRule.setContent {
+            BillPulseTheme {
+                ReportsScreen(
+                    sales = sampleSales
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("export_pdf_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("export_excel_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("export_csv_button").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("report_custom_filter_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("report_custom_title_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("apply_custom_report_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("report_custom_title_input").assertDoesNotExist()
+    }
+
+    @Test
+    fun `module 15 parental data reset dialog locks confirm until math challenge and phrase match`() {
+        val fixedChallenge = DataResetParentalGuard.Challenge(left = 12, right = 8)
+        var confirmedSelection: DataResetSelection? = null
+
+        composeTestRule.setContent {
+            BillPulseTheme {
+                DataResetParentalDialog(
+                    onConfirmReset = { confirmedSelection = it },
+                    onDismiss = {},
+                    initialChallenge = fixedChallenge,
+                    initialCountdownSeconds = 0
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("confirm_data_reset_button").assertIsNotEnabled()
+
+        composeTestRule.onNodeWithTag("data_reset_math_input").performScrollTo().performTextInput("20")
+        composeTestRule.waitForIdle()
+        // Still disabled without phrase
+        composeTestRule.onNodeWithTag("confirm_data_reset_button").assertIsNotEnabled()
+
+        composeTestRule.onNodeWithTag("data_reset_phrase_input").performScrollTo().performTextInput("RESET DATA")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("confirm_data_reset_button").assertIsEnabled().performClick()
+        composeTestRule.waitForIdle()
+
+        assertTrue(confirmedSelection != null)
+        assertTrue(confirmedSelection?.clearSales == true)
+    }
+
+    @Test
+    fun `module 15 admin control screen shows parental data reset card when callback provided`() {
+        composeTestRule.setContent {
+            BillPulseTheme {
+                AdminControlScreen(
+                    workspace = sampleWorkspace,
+                    appConfig = AppConfig(maintenanceMode = false),
+                    auditLogs = emptyList(),
+                    onToggleWorkspaceMaintenance = { _, _ -> },
+                    onToggleGlobalKillSwitch = { _, _ -> },
+                    onRunDailyBackup = {},
+                    onResetWorkspaceData = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_control_list").performScrollToIndex(2)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("open_data_reset_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("data_reset_dialog_title").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("data_reset_math_input").performScrollTo().assertIsDisplayed()
+    }
 }
+

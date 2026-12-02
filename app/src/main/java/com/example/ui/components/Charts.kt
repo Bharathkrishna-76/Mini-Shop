@@ -69,6 +69,7 @@ data class ChartSlice(
     val color: Color
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RevenueLineAreaChart(
     points: List<ChartPoint>,
@@ -107,19 +108,19 @@ fun RevenueLineAreaChart(
                 border = BorderStroke(1.dp, lineColor.copy(alpha = 0.22f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column {
                         Text(
                             text = selectedPoint.label,
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         if (!selectedPoint.subtitle.isNullOrBlank()) {
@@ -127,12 +128,11 @@ fun RevenueLineAreaChart(
                                 text = selectedPoint.subtitle,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = Formatters.currency(selectedPoint.value),
                         style = MaterialTheme.typography.titleMedium.copy(
@@ -146,6 +146,7 @@ fun RevenueLineAreaChart(
 
             Spacer(Modifier.height(12.dp))
 
+            val chartHeight = if (compactChart) 148.dp else 164.dp
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top
@@ -154,7 +155,7 @@ fun RevenueLineAreaChart(
                 Column(
                     modifier = Modifier
                         .widthIn(min = 44.dp, max = 76.dp)
-                        .height(164.dp),
+                        .height(chartHeight),
                     verticalArrangement = Arrangement.SpaceBetween,
                     horizontalAlignment = Alignment.End
                 ) {
@@ -187,7 +188,7 @@ fun RevenueLineAreaChart(
                     Canvas(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(164.dp)
+                            .height(chartHeight)
                     .padding(vertical = 8.dp, horizontal = 8.dp)
                     .pointerInput(points) {
                         detectTapGestures { offset ->
@@ -331,6 +332,7 @@ fun RevenueLineAreaChart(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VerticalColumnChart(
     items: List<ChartPoint>,
@@ -372,12 +374,12 @@ fun VerticalColumnChart(
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = buildString {
@@ -389,11 +391,9 @@ fun VerticalColumnChart(
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = detailFormatter(selectedItem.value),
                         style = MaterialTheme.typography.labelLarge.copy(
@@ -468,7 +468,7 @@ fun VerticalColumnChart(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                             color = if (isSelected) color else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center
                         )
@@ -500,7 +500,7 @@ fun HorizontalComparisonBars(
     val fontScale = LocalDensity.current.fontScale
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val stackRows = maxWidth < 290.dp || (maxWidth < 360.dp && fontScale >= 1.5f)
+        val stackRows = maxWidth < 280.dp || (maxWidth < 380.dp && fontScale >= 1.4f)
         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items.forEachIndexed { idx, item ->
                 val ratio = ((item.value / maxVal).toFloat().coerceIn(0.04f, 1f)) * animProgress
@@ -603,7 +603,7 @@ fun HorizontalComparisonBars(
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
                                         color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     if (!item.subtitle.isNullOrBlank()) {
@@ -611,7 +611,7 @@ fun HorizontalComparisonBars(
                                             text = item.subtitle,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
@@ -663,6 +663,7 @@ fun HorizontalComparisonBars(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PaymentDonutChart(
     slices: List<ChartSlice>,
@@ -732,15 +733,12 @@ fun PaymentDonutChart(
             ) {
                 slices.forEach { slice ->
                     val pct = ((slice.value / total) * 100).toInt()
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    FlowRow(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
                                     .size(9.dp)
@@ -753,11 +751,10 @@ fun PaymentDonutChart(
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Spacer(Modifier.width(6.dp))
                         Text(
                             text = "${Formatters.compactCurrency(slice.value)} • $pct%",
                             style = MaterialTheme.typography.labelSmall.copy(
@@ -891,7 +888,7 @@ fun RatioBreakdownBar(
                         text = "${segment.label}: ${Formatters.compactCurrency(segment.value)} ($pct%)",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

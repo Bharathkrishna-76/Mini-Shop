@@ -1,7 +1,31 @@
 package com.example
 
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -11,21 +35,24 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -38,6 +65,7 @@ import com.example.auth.BiometricUnlockScreen
 import com.example.auth.LoginScreen
 import com.example.auth.MaintenanceLockScreen
 import com.example.auth.SplashScreen
+import com.example.auth.TermsAndConditionsDialog
 import com.example.billing.BillHistoryScreen
 import com.example.billing.NewBillScreen
 import com.example.firebase.AdminAccount
@@ -78,7 +106,7 @@ internal object ResponsiveTestFixtures {
 
     val workspace = Workspace(
         ownerId = "admin-uid",
-        ownerEmail = "owner@billpulseretail.com",
+        ownerEmail = "owner.billpulse@gmail.com",
         ownerName = "Bharath Krishna",
         businessName = "BillPulse Flagship Retail Group",
         maintenanceMode = false
@@ -119,7 +147,7 @@ internal object ResponsiveTestFixtures {
             shopName = "Central Mall Flagship Branch",
             employeeId = "EMP-101",
             name = "Aarav Patel",
-            email = "aarav.patel.senior@billpulseretail.com",
+            email = "aarav.patel.senior@gmail.com",
             mobile = "9000011111",
             pin = "4829",
             status = "ACTIVE",
@@ -134,7 +162,7 @@ internal object ResponsiveTestFixtures {
             shopName = "Airport Express Terminal 2",
             employeeId = "EMP-202",
             name = "Meera Nair",
-            email = "meera.nair@billpulseretail.com",
+            email = "meera.nair@gmail.com",
             mobile = "9000022222",
             pin = "1357",
             status = "ACTIVE",
@@ -326,7 +354,11 @@ internal fun ComposeContentTestRule.assertFitsRootWidth(
     label: String,
     minHeightDp: Dp? = null
 ) {
-    val rootBounds = onRoot().getUnclippedBoundsInRoot()
+    val roots = onAllNodes(isRoot())
+    val targetRootIdx = roots.fetchSemanticsNodes()
+        .indexOfLast { it.boundsInRoot.width > 0f }
+        .coerceAtLeast(0)
+    val rootBounds = roots[targetRootIdx].getUnclippedBoundsInRoot()
     val bounds = node.getUnclippedBoundsInRoot()
     assertTrue("$label width must be > 0 (was ${bounds.width})", bounds.width > 0.dp)
     assertTrue("$label height must be > 0 (was ${bounds.height})", bounds.height > 0.dp)
@@ -632,7 +664,7 @@ class Small320dpResponsiveTest {
                 ownerId = "super-uid",
                 adminUid = "admin-uid",
                 name = "Priya Sharma",
-                email = "priya@billpulseretail.com",
+                email = "priya.sharma@gmail.com",
                 businessName = "Sharma Retail Group",
                 mobile = "9876500001",
                 status = "ACTIVE"
@@ -892,6 +924,23 @@ class LandscapeShortHeightResponsiveTest {
         }
         rule.onNodeWithTag("generate_bill_button").performScrollTo().assertIsDisplayed()
         rule.assertFitsRootWidth(rule.onNodeWithTag("generate_bill_button"), "landscape_generate_bill", 50.dp)
+
+        rule.showResponsiveScreen(host, fontScale = 1.25f) {
+            AdminManagementScreen(
+                admins = emptyList(),
+                workspaces = emptyList(),
+                shops = emptyList(),
+                workers = emptyList(),
+                sales = emptyList(),
+                onAddAdmin = { _, _, _, _ -> },
+                onUpdateAdmin = { _, _, _, _, _ -> },
+                onToggleStatus = {}
+            )
+        }
+        rule.onNodeWithTag("add_admin_fab").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("save_admin_button").assertIsDisplayed()
+        rule.assertFitsRootWidth(rule.onNodeWithTag("save_admin_button"), "landscape_save_admin_btn")
     }
 }
 
@@ -951,4 +1000,406 @@ class TabletLandscapeResponsiveTest {
         assertTrue("Tablet profile sign-out button should have max-width constraint <= 720dp (was ${btnBounds.width})", btnBounds.width <= 720.dp)
         rule.onAllNodesWithText("Sign Out").onFirst().assertIsDisplayed()
     }
+
+    @Test
+    fun `tablet NavigationRail shell places rail beside child content with bottom safeDrawing insets`() {
+        rule.setResponsiveContent(fontScale = 1.25f) {
+            AdaptiveNavigationShellHarness {
+                AdminDashboardScreen(
+                    workspace = ResponsiveTestFixtures.workspace,
+                    shops = ResponsiveTestFixtures.shops,
+                    workers = ResponsiveTestFixtures.workers,
+                    sales = ResponsiveTestFixtures.sales,
+                    onNavigateShops = {},
+                    onNavigateWorkers = {},
+                    onNavigateProducts = {},
+                    onNavigateAnalytics = {},
+                    onNavigateReports = {},
+                    onNavigateAdminControl = {},
+                    onNavigateHistory = {}
+                )
+            }
+        }
+        val rail = rule.onNodeWithTag("shell_nav_rail")
+        rail.assertIsDisplayed()
+        val railBounds = rail.getUnclippedBoundsInRoot()
+        val pulse = rule.onNodeWithTag("admin_revenue_pulse_card")
+        pulse.assertIsDisplayed()
+        val pulseBounds = pulse.getUnclippedBoundsInRoot()
+        assertTrue(
+            "Pulse card left (${pulseBounds.left}) must sit to the right of NavigationRail (${railBounds.right})",
+            pulseBounds.left >= railBounds.right - 1.dp
+        )
+    }
 }
+
+@Composable
+internal fun AdaptiveNavigationShellHarness(
+    content: @Composable () -> Unit
+) {
+    val tabs = listOf(
+        Triple("Home", Icons.Filled.Dashboard, "nav_home"),
+        Triple("Analytics", Icons.Filled.Analytics, "nav_analytics"),
+        Triple("Profile", Icons.Filled.Person, "nav_profile")
+    )
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+        val navHostBottomInsets = if (useRail) {
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)
+        } else {
+            WindowInsets(0.dp)
+        }
+
+        Scaffold(
+            contentWindowInsets = WindowInsets(0.dp),
+            bottomBar = {
+                if (!useRail) {
+                    NavigationBar(modifier = Modifier.testTag("shell_nav_bar")) {
+                        tabs.forEachIndexed { idx, (label, icon, tag) ->
+                            NavigationBarItem(
+                                selected = idx == 0,
+                                onClick = {},
+                                icon = { Icon(icon, contentDescription = label) },
+                                label = {
+                                    Text(
+                                        text = label,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier.testTag(tag)
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = innerPadding.calculateBottomPadding())
+            ) {
+                if (useRail) {
+                    NavigationRail(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .widthIn(min = 80.dp, max = 104.dp)
+                            .windowInsetsPadding(
+                                WindowInsets.safeDrawing.only(
+                                    WindowInsetsSides.Vertical + WindowInsetsSides.Start
+                                )
+                            )
+                            .testTag("shell_nav_rail")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Spacer(Modifier.height(12.dp))
+                            tabs.forEachIndexed { idx, (label, icon, tag) ->
+                                NavigationRailItem(
+                                    selected = idx == 0,
+                                    onClick = {},
+                                    icon = { Icon(icon, contentDescription = label) },
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    modifier = Modifier.testTag(tag)
+                                )
+                            }
+                            Spacer(Modifier.height(12.dp))
+                        }
+                    }
+                }
+                androidx.compose.foundation.layout.Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .windowInsetsPadding(navHostBottomInsets)
+                ) {
+                    content()
+                }
+            }
+        }
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w320dp-h568dp-mdpi")
+class Small320dpMaxFontAndShellTest {
+
+    @get:Rule
+    val rule = createComposeRule()
+
+    @Test
+    fun `bottom NavigationBar shell on 320dp does not overlap child scroll content`() {
+        rule.setResponsiveContent(fontScale = 1.5f) {
+            AdaptiveNavigationShellHarness {
+                AdminDashboardScreen(
+                    workspace = ResponsiveTestFixtures.workspace,
+                    shops = ResponsiveTestFixtures.shops,
+                    workers = ResponsiveTestFixtures.workers,
+                    sales = ResponsiveTestFixtures.sales,
+                    onNavigateShops = {},
+                    onNavigateWorkers = {},
+                    onNavigateProducts = {},
+                    onNavigateAnalytics = {},
+                    onNavigateReports = {},
+                    onNavigateAdminControl = {},
+                    onNavigateHistory = {}
+                )
+            }
+        }
+        val navBar = rule.onNodeWithTag("shell_nav_bar")
+        navBar.assertIsDisplayed()
+        rule.assertFitsRootWidth(navBar, "shell_nav_bar")
+        val pulse = rule.onNodeWithTag("admin_revenue_pulse_card")
+        pulse.assertIsDisplayed()
+        rule.assertNoVerticalOverlap(pulse, navBar, "pulse_above_navbar")
+    }
+
+    @Test
+    fun `320dp at 2_0x font scale keeps analytics timeframes management cards and touch targets unclipped`() {
+        val host = rule.mountResponsiveHost(initialScale = 2.0f) {
+            AnalyticsScreen(
+                sales = ResponsiveTestFixtures.sales,
+                shops = ResponsiveTestFixtures.shops,
+                workers = ResponsiveTestFixtures.workers
+            )
+        }
+        listOf("DAYS_7", "DAYS_30", "THIS_MONTH", "ALL_TIME").forEach { tf ->
+            val node = rule.onNodeWithTag("analytics_tf_$tf")
+            node.assertIsDisplayed()
+            rule.assertFitsRootWidth(node, "2x_tf_$tf")
+        }
+        rule.onNodeWithTag("analytics_tf_ALL_TIME").performClick()
+        rule.waitForIdle()
+        listOf("TRENDS", "BRANCHES", "WORKERS", "CATALOG", "PAYMENTS").forEach { tab ->
+            rule.onNodeWithTag("analytics_tab_$tab").performClick()
+            rule.waitForIdle()
+            rule.assertFitsRootWidth(rule.onNodeWithTag("analytics_tab_$tab"), "2x_tab_$tab")
+        }
+
+        val admins = listOf(
+            AdminAccount(
+                id = "adm-1",
+                ownerId = "super-uid",
+                adminUid = "admin-uid",
+                name = "Priya Sharma",
+                email = "priya.sharma@gmail.com",
+                businessName = "Sharma Retail Enterprise",
+                mobile = "9876500001",
+                status = "ACTIVE"
+            )
+        )
+        rule.showResponsiveScreen(host, fontScale = 2.0f) {
+            AdminManagementScreen(
+                admins = admins,
+                workspaces = listOf(ResponsiveTestFixtures.workspace),
+                shops = ResponsiveTestFixtures.shops,
+                workers = ResponsiveTestFixtures.workers,
+                sales = ResponsiveTestFixtures.sales,
+                onAddAdmin = { _, _, _, _ -> },
+                onUpdateAdmin = { _, _, _, _, _ -> },
+                onToggleStatus = {}
+            )
+        }
+        rule.onNodeWithTag("admin_management_list").performScrollToIndex(1)
+        rule.waitForIdle()
+        rule.assertFitsRootWidth(rule.onNodeWithTag("admin_card_adm-1"), "2x_admin_card")
+        rule.assertFitsRootWidth(rule.onNodeWithTag("edit_admin_adm-1"), "2x_edit_admin", 48.dp)
+
+        rule.showResponsiveScreen(host, fontScale = 2.0f) {
+            ShopManagementScreen(
+                shops = ResponsiveTestFixtures.shops,
+                workers = ResponsiveTestFixtures.workers,
+                sales = ResponsiveTestFixtures.sales,
+                onAddShop = { _, _, _ -> },
+                onUpdateShop = { _, _, _, _ -> },
+                onToggleStatus = {}
+            )
+        }
+        rule.assertFitsRootWidth(rule.onNodeWithTag("shop_card_shop-1"), "2x_shop_card")
+        rule.assertFitsRootWidth(rule.onNodeWithTag("request_delete_shop_shop-1").performScrollTo(), "2x_req_del_shop", 48.dp)
+
+        rule.showResponsiveScreen(host, fontScale = 2.0f) {
+            WorkerManagementScreen(
+                workers = ResponsiveTestFixtures.workers,
+                shops = ResponsiveTestFixtures.shops,
+                onAddWorker = { _, _, _, _, _, _, _ -> },
+                onUpdateWorker = { _, _, _, _, _ -> },
+                onResetPin = { _, _ -> },
+                onToggleStatus = {}
+            )
+        }
+        rule.assertFitsRootWidth(rule.onNodeWithTag("worker_card_worker-1"), "2x_worker_card")
+        rule.assertFitsRootWidth(rule.onNodeWithTag("request_delete_worker_worker-1").performScrollTo(), "2x_req_del_worker", 48.dp)
+
+        rule.showResponsiveScreen(host, fontScale = 2.0f) {
+            ProductMasterScreen(
+                items = ResponsiveTestFixtures.catalog,
+                onAddItem = { _, _, _, _ -> },
+                onUpdateItem = { _, _, _, _, _ -> },
+                onSetActive = { _, _ -> }
+            )
+        }
+        rule.assertFitsRootWidth(rule.onNodeWithTag("catalog_card_cat-1"), "2x_catalog_card")
+        rule.assertFitsRootWidth(rule.onNodeWithTag("edit_catalog_cat-1"), "2x_edit_catalog", 48.dp)
+        rule.assertFitsRootWidth(rule.onNodeWithTag("archive_catalog_cat-1"), "2x_archive_catalog", 48.dp)
+
+        rule.showResponsiveScreen(host, fontScale = 2.0f) {
+            BillHistoryScreen(sales = ResponsiveTestFixtures.sales)
+        }
+        rule.onNodeWithTag("bill_filter_ALL").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("bill_history_card_sale-1").assertIsDisplayed()
+        rule.assertFitsRootWidth(rule.onNodeWithTag("bill_history_card_sale-1"), "2x_bill_history_card")
+    }
+
+    @Test
+    fun `320dp dialogs stay within screen bounds with accessible action buttons`() {
+        val host = rule.mountResponsiveHost(initialScale = 1.5f) {
+            TermsAndConditionsDialog(onAccept = {}, onDismiss = {})
+        }
+        rule.onNodeWithTag("accept_terms_button").assertIsDisplayed()
+        rule.assertFitsRootWidth(rule.onNodeWithTag("accept_terms_button"), "accept_terms_button")
+
+        rule.showResponsiveScreen(host, fontScale = 1.5f) {
+            AdminManagementScreen(
+                admins = emptyList(),
+                workspaces = emptyList(),
+                shops = emptyList(),
+                workers = emptyList(),
+                sales = emptyList(),
+                onAddAdmin = { _, _, _, _ -> },
+                onUpdateAdmin = { _, _, _, _, _ -> },
+                onToggleStatus = {}
+            )
+        }
+        rule.onNodeWithTag("add_admin_fab").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("save_admin_button").assertIsDisplayed()
+        rule.assertFitsRootWidth(rule.onNodeWithTag("save_admin_button"), "save_admin_button")
+
+        rule.showResponsiveScreen(host, fontScale = 1.5f) {
+            ShopManagementScreen(
+                shops = emptyList(),
+                workers = emptyList(),
+                sales = emptyList(),
+                onAddShop = { _, _, _ -> },
+                onUpdateShop = { _, _, _, _ -> },
+                onToggleStatus = {}
+            )
+        }
+        rule.onNodeWithTag("add_shop_fab").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("save_shop_button").assertIsDisplayed()
+        rule.assertFitsRootWidth(rule.onNodeWithTag("save_shop_button"), "save_shop_button")
+
+        rule.showResponsiveScreen(host, fontScale = 1.5f) {
+            WorkerManagementScreen(
+                workers = emptyList(),
+                shops = ResponsiveTestFixtures.shops,
+                onAddWorker = { _, _, _, _, _, _, _ -> },
+                onUpdateWorker = { _, _, _, _, _ -> },
+                onResetPin = { _, _ -> },
+                onToggleStatus = {}
+            )
+        }
+        rule.onNodeWithTag("add_worker_fab").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("save_worker_button").assertIsDisplayed()
+        rule.assertFitsRootWidth(rule.onNodeWithTag("save_worker_button"), "save_worker_button")
+
+        rule.showResponsiveScreen(host, fontScale = 1.5f) {
+            BillHistoryScreen(sales = ResponsiveTestFixtures.sales)
+        }
+        rule.onNodeWithTag("bill_filter_ALL").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("bill_history_card_sale-1").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("receipt_dialog_share_button").assertIsDisplayed()
+        rule.assertFitsRootWidth(rule.onNodeWithTag("receipt_dialog_share_button"), "receipt_dialog_share_button")
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w851dp-h393dp-xxhdpi")
+class PhoneLandscape393dpXxhdpiTest {
+
+    @get:Rule
+    val rule = createComposeRule()
+
+    @Test
+    fun `phone landscape 851x393dp adapts shell and short-height scrollable forms without clipping`() {
+        val host = rule.mountResponsiveHost(initialScale = 1.25f) {
+            AdaptiveNavigationShellHarness {
+                ShopManagementScreen(
+                    shops = ResponsiveTestFixtures.shops,
+                    workers = ResponsiveTestFixtures.workers,
+                    sales = ResponsiveTestFixtures.sales,
+                    onAddShop = { _, _, _ -> },
+                    onUpdateShop = { _, _, _, _ -> },
+                    onToggleStatus = {}
+                )
+            }
+        }
+        rule.onNodeWithTag("shell_nav_rail").assertIsDisplayed()
+        rule.onNodeWithTag("add_shop_fab").assertIsDisplayed()
+
+        rule.showResponsiveScreen(host, fontScale = 1.5f) {
+            NewBillScreen(
+                shops = ResponsiveTestFixtures.shops,
+                lockedShop = ResponsiveTestFixtures.shops.first(),
+                catalogItems = ResponsiveTestFixtures.catalog,
+                onSubmitBill = { _, _, _, _, _, _, _, _, _ -> }
+            )
+        }
+        rule.onNodeWithTag("generate_bill_button").performScrollTo().assertIsDisplayed()
+        rule.assertFitsRootWidth(rule.onNodeWithTag("generate_bill_button"), "landscape_393_bill", 50.dp)
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w800dp-h1280dp-xhdpi")
+class TabletPortrait800dpXhdpiTest {
+
+    @get:Rule
+    val rule = createComposeRule()
+
+    @Test
+    fun `tablet portrait 800dp shows NavigationRail and enforces max-width readable layouts`() {
+        val host = rule.mountResponsiveHost(initialScale = 1.5f) {
+            AdaptiveNavigationShellHarness {
+                ReportsScreen(sales = ResponsiveTestFixtures.sales)
+            }
+        }
+        rule.onNodeWithTag("shell_nav_rail").assertIsDisplayed()
+        val exportBtn = rule.onNodeWithTag("export_csv_button")
+        exportBtn.assertIsDisplayed()
+        rule.assertFitsRootWidth(exportBtn, "tablet_portrait_export_csv", 48.dp)
+
+        rule.showResponsiveScreen(host, fontScale = 2.0f) {
+            ProfileScreen(
+                displayName = "Bharath Krishna",
+                email = "owner@billpulseretail.com",
+                roleLabel = "Administrator",
+                worker = null,
+                isBusy = false,
+                onUploadPhoto = null,
+                onChangePin = null,
+                onSignOut = {}
+            )
+        }
+        rule.onNodeWithTag("profile_sign_out_button").performScrollTo().assertIsDisplayed()
+        rule.assertFitsRootWidth(rule.onNodeWithTag("profile_sign_out_button"), "tablet_portrait_sign_out", 48.dp)
+    }
+}
+

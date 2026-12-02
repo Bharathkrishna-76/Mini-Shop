@@ -8,6 +8,7 @@ import com.example.firebase.AuditLog
 import com.example.firebase.BillPulseRepository
 import com.example.firebase.CatalogCategory
 import com.example.firebase.CatalogItem
+import com.example.firebase.LicensePlan
 import com.example.firebase.SaleRecord
 import com.example.firebase.Shop
 import com.example.firebase.UiState
@@ -102,11 +103,18 @@ class SuperAdminViewModel(
         _actionMessage.value = null
     }
 
-    // --- SUPER ADMIN -> ADMINS CRUD ---
-    fun addAdmin(name: String, email: String, businessName: String, mobile: String) {
+    // --- SUPER ADMIN -> ADMINS & LICENSES CRUD ---
+    fun addAdmin(
+        name: String,
+        email: String,
+        businessName: String,
+        mobile: String,
+        licensePlan: LicensePlan = LicensePlan.YEARLY_365,
+        licenseNotes: String = ""
+    ) {
         viewModelScope.launch {
-            repository.addAdmin(name, email, businessName, mobile).fold(
-                onSuccess = { _actionMessage.value = "Admin '$name' authorized ($email)." },
+            repository.addAdmin(name, email, businessName, mobile, licensePlan, licenseNotes).fold(
+                onSuccess = { _actionMessage.value = "Admin '$name' authorized ($email) • ${licensePlan.label}." },
                 onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to add admin." }
             )
         }
@@ -130,10 +138,46 @@ class SuperAdminViewModel(
         }
     }
 
-    // --- SHOPS & WORKERS (SUPER ADMIN OVERSIGHT & OWN WORKSPACE) ---
-    fun addShop(name: String, address: String, phone: String) {
+    fun activateAdminLicense(admin: AdminAccount) {
         viewModelScope.launch {
-            repository.addShop(name, address, phone).fold(
+            repository.activateAdminLicense(admin).fold(
+                onSuccess = { _actionMessage.value = "License activated for ${admin.name}." },
+                onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to activate license." }
+            )
+        }
+    }
+
+    fun deactivateAdminLicense(admin: AdminAccount) {
+        viewModelScope.launch {
+            repository.deactivateAdminLicense(admin).fold(
+                onSuccess = { _actionMessage.value = "License deactivated for ${admin.name}." },
+                onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to deactivate license." }
+            )
+        }
+    }
+
+    fun renewAdminLicense(admin: AdminAccount, plan: LicensePlan, customDays: Int? = null, notes: String = "") {
+        viewModelScope.launch {
+            repository.renewAdminLicense(admin, plan, customDays, notes).fold(
+                onSuccess = { _actionMessage.value = "Renewed license for ${admin.name} (${plan.label})." },
+                onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to renew license." }
+            )
+        }
+    }
+
+    fun deleteAdmin(admin: AdminAccount) {
+        viewModelScope.launch {
+            repository.deleteAdmin(admin).fold(
+                onSuccess = { _actionMessage.value = "Removed Admin ${admin.name}." },
+                onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to delete admin." }
+            )
+        }
+    }
+
+    // --- SHOPS & WORKERS (SUPER ADMIN OVERSIGHT & ALL WORKSPACES) ---
+    fun addShop(name: String, address: String, phone: String, targetOwnerId: String? = null) {
+        viewModelScope.launch {
+            repository.addShop(name, address, phone, targetOwnerId).fold(
                 onSuccess = { _actionMessage.value = "Shop '$name' created." },
                 onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to create shop." }
             )
@@ -158,6 +202,33 @@ class SuperAdminViewModel(
         }
     }
 
+    fun requestShopDelete(shop: Shop, reason: String) {
+        viewModelScope.launch {
+            repository.requestShopDelete(shop, reason).fold(
+                onSuccess = { _actionMessage.value = "Delete request marked for ${shop.shopName}." },
+                onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to request deletion." }
+            )
+        }
+    }
+
+    fun cancelShopDeleteRequest(shop: Shop) {
+        viewModelScope.launch {
+            repository.cancelShopDeleteRequest(shop).fold(
+                onSuccess = { _actionMessage.value = "Cancelled delete request for ${shop.shopName}." },
+                onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to cancel delete request." }
+            )
+        }
+    }
+
+    fun deleteShop(shop: Shop) {
+        viewModelScope.launch {
+            repository.deleteShop(shop).fold(
+                onSuccess = { _actionMessage.value = "Deleted shop '${shop.shopName}'." },
+                onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to delete shop." }
+            )
+        }
+    }
+
     fun addWorker(
         shop: Shop,
         name: String,
@@ -175,9 +246,17 @@ class SuperAdminViewModel(
         }
     }
 
-    fun updateWorker(worker: Worker, shop: Shop, name: String, email: String, mobile: String) {
+    fun updateWorker(
+        worker: Worker,
+        shop: Shop,
+        name: String,
+        email: String,
+        mobile: String,
+        employeeId: String = worker.employeeId,
+        joiningDate: String = worker.joiningDate
+    ) {
         viewModelScope.launch {
-            repository.updateWorker(worker, shop, name, email, mobile).fold(
+            repository.updateWorker(worker, shop, name, email, mobile, employeeId, joiningDate).fold(
                 onSuccess = { _actionMessage.value = "Worker '$name' updated." },
                 onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to update worker." }
             )
@@ -198,6 +277,33 @@ class SuperAdminViewModel(
             repository.toggleWorkerStatus(worker).fold(
                 onSuccess = { _actionMessage.value = "Status updated for ${worker.name}." },
                 onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to update status." }
+            )
+        }
+    }
+
+    fun requestWorkerDelete(worker: Worker, reason: String) {
+        viewModelScope.launch {
+            repository.requestWorkerDelete(worker, reason).fold(
+                onSuccess = { _actionMessage.value = "Delete request marked for ${worker.name}." },
+                onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to request deletion." }
+            )
+        }
+    }
+
+    fun cancelWorkerDeleteRequest(worker: Worker) {
+        viewModelScope.launch {
+            repository.cancelWorkerDeleteRequest(worker).fold(
+                onSuccess = { _actionMessage.value = "Cancelled delete request for ${worker.name}." },
+                onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to cancel delete request." }
+            )
+        }
+    }
+
+    fun deleteWorker(worker: Worker) {
+        viewModelScope.launch {
+            repository.deleteWorker(worker).fold(
+                onSuccess = { _actionMessage.value = "Deleted worker '${worker.name}'." },
+                onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to delete worker." }
             )
         }
     }
@@ -266,6 +372,53 @@ class SuperAdminViewModel(
             repository.runDailyBackup(superAdminUid).fold(
                 onSuccess = { stamp -> _actionMessage.value = "Backup verified at $stamp." },
                 onFailure = { _actionMessage.value = it.localizedMessage ?: "Backup failed." }
+            )
+        }
+    }
+
+    fun publishAppRelease(
+        latestVersionCode: Int,
+        latestVersionName: String,
+        minimumVersionCode: Int,
+        releaseNotes: String,
+        releaseUrl: String,
+        githubRepo: String
+    ) {
+        viewModelScope.launch {
+            repository.updateAppReleaseInfo(
+                latestVersionCode = latestVersionCode,
+                latestVersionName = latestVersionName,
+                minimumVersionCode = minimumVersionCode,
+                releaseNotes = releaseNotes,
+                releaseUrl = releaseUrl,
+                githubRepo = githubRepo
+            ).fold(
+                onSuccess = {
+                    _actionMessage.value = "Published release $latestVersionName (Build $latestVersionCode)."
+                },
+                onFailure = {
+                    _actionMessage.value = it.localizedMessage ?: "Failed to publish release info."
+                }
+            )
+        }
+    }
+
+    fun resetWorkspaceData(selection: com.example.admin.DataResetSelection) {
+        viewModelScope.launch {
+            repository.resetWorkspaceData(
+                ownerId = superAdminUid,
+                clearSales = selection.clearSales,
+                clearAuditLogs = selection.clearAuditLogs,
+                resetWorkerTotals = selection.resetWorkerTotals,
+                clearArchivedCatalog = selection.clearArchivedCatalog
+            ).fold(
+                onSuccess = { summary ->
+                    _actionMessage.value =
+                        "Workspace reset complete: ${summary.deletedSalesCount} bills, ${summary.deletedAuditLogsCount} logs, ${summary.resetWorkersCount} worker totals, ${summary.purgedArchivedCatalogCount} archived items."
+                },
+                onFailure = { err ->
+                    _actionMessage.value = err.localizedMessage ?: "Workspace data reset failed."
+                }
             )
         }
     }

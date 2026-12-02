@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.firebase.AdminAccount
 import com.example.firebase.BillPulseRepository
 import com.example.firebase.SaleRecord
 import com.example.firebase.Shop
@@ -62,6 +63,10 @@ import com.example.firebase.Workspace
 import com.example.theme.LocalBillPulseColors
 import com.example.theme.MonoFontFamily
 import com.example.ui.components.EmptyStateBanner
+import com.example.update.AppUpdateChecker
+import com.example.update.AppUpdateReport
+import com.example.update.AppUpdateStatusBannerCard
+import com.example.firebase.AppConfig
 import com.example.ui.components.Formatters
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GradientHeader
@@ -92,9 +97,17 @@ fun AdminDashboardScreen(
     onNavigateAnalytics: () -> Unit,
     onNavigateReports: () -> Unit,
     onNavigateAdminControl: () -> Unit,
-    onNavigateHistory: () -> Unit = {}
+    onNavigateHistory: () -> Unit = {},
+    adminAccount: AdminAccount? = null,
+    updateReport: AppUpdateReport? = null,
+    isCheckingUpdate: Boolean = false,
+    onCheckUpdate: () -> Unit = {},
+    onOpenUpdateDetails: () -> Unit = {}
 ) {
     val customColors = LocalBillPulseColors.current
+    val effectiveUpdateReport = updateReport ?: remember {
+        AppUpdateChecker.evaluateAppUpdateStatus(appConfig = AppConfig())
+    }
     val fontScale = LocalDensity.current.fontScale
     val today = remember { BillPulseRepository.todayString() }
     val month = remember { BillPulseRepository.monthString() }
@@ -132,9 +145,12 @@ fun AdminDashboardScreen(
     val activeWorkersCount = remember(workers) { workers.count { it.status == "ACTIVE" } }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        val licenseSubtitle = adminAccount?.let {
+            " • License ${it.daysRemaining()}d left"
+        }.orEmpty()
         GradientHeader(
             title = "${Formatters.greetingForHour()}, ${workspace.ownerName.substringBefore(" ")}",
-            subtitle = workspace.businessName,
+            subtitle = "${workspace.businessName}$licenseSubtitle",
             badgeText = if (workspace.maintenanceMode) "MAINTENANCE ON" else "ADMIN HUB"
         )
 
@@ -145,9 +161,10 @@ fun AdminDashboardScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
         ) {
             val hPad = responsiveHorizontalPadding(maxWidth)
-            val stackKpis = maxWidth < 340.dp && fontScale >= 1.5f
-            val hubCols = if (maxWidth < 360.dp && fontScale >= 1.35f) 2 else 3
+            val stackKpis = maxWidth < 320.dp || (maxWidth < 400.dp && fontScale >= 1.5f) || (maxWidth < 460.dp && fontScale >= 1.85f)
+            val hubCols = if (maxWidth < 320.dp || (maxWidth < 380.dp && fontScale >= 1.35f) || (maxWidth < 440.dp && fontScale >= 1.65f)) 2 else 3
             val compactButtons = maxWidth < 350.dp || fontScale >= 1.4f
+            val compactSaleCard = maxWidth < 360.dp && fontScale >= 1.5f
 
             val modules = listOf(
                 HubModuleSpec("Shops", "$activeShopsCount active", Icons.Filled.Storefront, MaterialTheme.colorScheme.primary, "quick_shops", onNavigateShops),
@@ -239,7 +256,7 @@ fun AdminDashboardScreen(
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .heightIn(min = 42.dp)
+                                            .heightIn(min = 48.dp)
                                     ) {
                                         Text("Analytics", style = MaterialTheme.typography.labelMedium)
                                         Spacer(Modifier.width(4.dp))
@@ -270,7 +287,7 @@ fun AdminDashboardScreen(
                                         onClick = onNavigateAnalytics,
                                         shape = RoundedCornerShape(12.dp),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                        modifier = Modifier.heightIn(min = 40.dp)
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Text("Analytics", style = MaterialTheme.typography.labelMedium)
                                         Spacer(Modifier.width(4.dp))
@@ -360,18 +377,16 @@ fun AdminDashboardScreen(
 
                 // 4. Recent Enterprise Sales Header
                 item {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = "Recent Enterprise Sales",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f)
+                            style = MaterialTheme.typography.titleMedium
                         )
                         if (sales.isNotEmpty()) {
-                            Spacer(Modifier.width(8.dp))
                             TextButton(onClick = onNavigateHistory) {
                                 Text("View All (${sales.size})")
                             }
@@ -390,26 +405,24 @@ fun AdminDashboardScreen(
                     items(sales.take(6), key = { it.sale.id }) { record ->
                         val sale = record.sale
                         GlassCard(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                            if (compactSaleCard) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
                                     Text(
                                         text = sale.itemName,
                                         style = MaterialTheme.typography.titleSmall,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Spacer(Modifier.height(2.dp))
                                     Text(
                                         text = "${sale.shopName} • ${sale.workerName} • ${sale.paymentModeEnum().label}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
+                                        maxLines = 3,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
@@ -417,26 +430,83 @@ fun AdminDashboardScreen(
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = Formatters.currency(sale.amount),
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontFamily = MonoFontFamily,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        StatusPill(
+                                            text = if (record.isPendingSync) "Pending" else "Synced",
+                                            color = if (record.isPendingSync) customColors.warning else customColors.success
+                                        )
+                                    }
                                 }
-                                Spacer(Modifier.width(8.dp))
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(
-                                        text = Formatters.currency(sale.amount),
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            fontFamily = MonoFontFamily,
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    StatusPill(
-                                        text = if (record.isPendingSync) "Pending" else "Synced",
-                                        color = if (record.isPendingSync) customColors.warning else customColors.success
-                                    )
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = sale.itemName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = "${sale.shopName} • ${sale.workerName} • ${sale.paymentModeEnum().label}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${sale.billNumber} • ${sale.date}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = Formatters.currency(sale.amount),
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontFamily = MonoFontFamily,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        StatusPill(
+                                            text = if (record.isPendingSync) "Pending" else "Synced",
+                                            color = if (record.isPendingSync) customColors.warning else customColors.success
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                }
+
+                item {
+                    AppUpdateStatusBannerCard(
+                        report = effectiveUpdateReport,
+                        isChecking = isCheckingUpdate,
+                        onCheckNow = onCheckUpdate,
+                        onOpenDetails = onOpenUpdateDetails
+                    )
                 }
 
                 item { Spacer(Modifier.height(8.dp)) }
@@ -515,7 +585,7 @@ private fun QuickModuleTile(
                 text = caption,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )

@@ -9,6 +9,12 @@
         "maintenanceMessage": { "type": "string" },
         "backupEnabled": { "type": "boolean" },
         "lastBackupDate": { "type": "string" },
+        "latestVersionCode": { "type": "integer" },
+        "latestVersionName": { "type": "string" },
+        "minimumVersionCode": { "type": "integer" },
+        "releaseNotes": { "type": "string" },
+        "releaseUrl": { "type": "string" },
+        "githubRepo": { "type": "string" },
         "updatedBy": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -16,7 +22,7 @@
     },
     "AdminAccount": {
       "title": "AdminAccount",
-      "description": "Authorized Admin account managed exclusively by the single Super Admin.",
+      "description": "Authorized Admin account and software license managed exclusively by the single Super Admin.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string" },
@@ -27,14 +33,20 @@
         "mobile": { "type": "string" },
         "role": { "type": "string", "enum": ["ADMIN"] },
         "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
+        "licenseKey": { "type": "string" },
+        "licensePlan": { "type": "string", "enum": ["MONTHLY_30", "QUARTERLY_90", "HALF_YEAR_180", "YEARLY_365", "CUSTOM"] },
+        "licenseStatus": { "type": "string", "enum": ["ACTIVE", "DEACTIVATED", "EXPIRED"] },
+        "licenseStartedAtMillis": { "type": "integer" },
+        "licenseExpiresAtMillis": { "type": "integer" },
+        "licenseNotes": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["ownerId", "adminUid", "name", "email", "businessName", "mobile", "role", "status", "createdAt", "updatedAt"]
+      "required": ["ownerId", "adminUid", "name", "email", "businessName", "mobile", "role", "status", "licenseKey", "licensePlan", "licenseStatus", "licenseStartedAtMillis", "licenseExpiresAtMillis", "createdAt", "updatedAt"]
     },
     "AdminSession": {
       "title": "AdminSession",
-      "description": "Verified UID-to-AdminAccount binding claimed on sign-in for server-side active Admin enforcement.",
+      "description": "Verified UID-to-AdminAccount binding claimed on sign-in for server-side active and licensed Admin enforcement.",
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
@@ -65,7 +77,7 @@
     },
     "Shop": {
       "title": "Shop",
-      "description": "Retail shop branch in the multi-shop billing system.",
+      "description": "Retail shop branch in the multi-shop billing system with deactivate, delete, and delete-request support.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string" },
@@ -75,6 +87,9 @@
         "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
         "memberUids": { "type": "array" },
         "memberEmails": { "type": "array" },
+        "deleteRequested": { "type": "boolean" },
+        "deleteRequestReason": { "type": "string" },
+        "deleteRequestedBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -82,7 +97,7 @@
     },
     "Worker": {
       "title": "Worker",
-      "description": "Shop staff member with 4-digit PIN, profile photo, and sales attribution.",
+      "description": "Shop staff member with verified Gmail, 4-digit PIN, profile photo, sales attribution, deactivate, and delete/delete-request controls.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string" },
@@ -94,13 +109,16 @@
         "email": { "type": "string" },
         "mobile": { "type": "string" },
         "pin": { "type": "string" },
-        "role": { "type": "string", "enum": ["WORKER", "ADMIN"] },
+        "role": { "type": "string", "enum": ["WORKER"] },
         "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
         "joiningDate": { "type": "string" },
         "totalSales": { "type": "number" },
         "firstLoginDone": { "type": "boolean" },
         "photoUrl": { "type": "string" },
         "photoBase64": { "type": "string" },
+        "deleteRequested": { "type": "boolean" },
+        "deleteRequestReason": { "type": "string" },
+        "deleteRequestedBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -175,11 +193,11 @@
     },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminAccount" },
-      "description": "Authorized Admins managed by the single Super Admin."
+      "description": "Authorized Admins and license lifecycle managed by the single Super Admin."
     },
     "/admin_sessions/{uid}": {
       "schema": { "$ref": "#/entities/AdminSession" },
-      "description": "UID-to-AdminAccount session binding claimed by verified Admins."
+      "description": "UID-to-AdminAccount session binding claimed by verified licensed Admins."
     },
     "/workspaces/{ownerId}": {
       "schema": { "$ref": "#/entities/Workspace" },
@@ -187,11 +205,11 @@
     },
     "/shops/{shopId}": {
       "schema": { "$ref": "#/entities/Shop" },
-      "description": "Shops managed by Admins in the multi-shop billing system."
+      "description": "Shops managed by Admins and Super Admin with deactivate, delete, and delete-request controls."
     },
     "/workers/{workerId}": {
       "schema": { "$ref": "#/entities/Worker" },
-      "description": "Workers assigned to shops with 4-digit PIN and profile photo."
+      "description": "Workers assigned to shops with verified Gmail, 4-digit PIN, photo, and delete/delete-request controls."
     },
     "/catalog_items/{itemId}": {
       "schema": { "$ref": "#/entities/CatalogItem" },

@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -67,6 +69,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.airbnb.lottie.compose.LottieAnimation
 import com.airbnb.lottie.compose.LottieCompositionSpec
 import com.airbnb.lottie.compose.rememberLottieComposition
@@ -241,6 +244,15 @@ fun NewBillScreen(
         val composition by rememberLottieComposition(LottieCompositionSpec.RawRes(R.raw.anim_billing_success))
         AlertDialog(
             onDismissRequest = { resetFormAfterBill() },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 520.dp)
+                .safeDrawingPadding()
+                .padding(horizontal = 24.dp, vertical = 16.dp),
             icon = {
                 LottieAnimation(
                     composition = composition,
@@ -255,6 +267,7 @@ fun NewBillScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(max = 360.dp)
                         .verticalScroll(rememberScrollState())
                 ) {
                     Text(
@@ -308,7 +321,7 @@ fun NewBillScreen(
                 ) {
                     Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Share Receipt")
+                    Text("Share Receipt", textAlign = TextAlign.Center)
                 }
             }
         )
@@ -568,34 +581,34 @@ fun NewBillScreen(
 
                     GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
                                     text = "Subtotal (${qty.coerceAtLeast(0)} x ${Formatters.currency(unitPrice)})",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
-                                Spacer(Modifier.width(8.dp))
                                 Text(
                                     text = Formatters.currency(grossAmount),
                                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily)
                                 )
                             }
                             if (discount > 0.0) {
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
                                         text = "Discount",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = customColors.warning,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    Spacer(Modifier.width(8.dp))
                                     Text(
                                         text = "-${Formatters.currency(discount)}",
                                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
@@ -665,7 +678,7 @@ fun NewBillScreen(
                                     ) {
                                         Icon(Icons.Filled.Receipt, contentDescription = null)
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Generate Bill")
+                                        Text("Generate Bill", textAlign = TextAlign.Center)
                                     }
                                 }
                             } else {
@@ -696,7 +709,7 @@ fun NewBillScreen(
                                     ) {
                                         Icon(Icons.Filled.Receipt, contentDescription = null)
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Generate Bill")
+                                        Text("Generate Bill", textAlign = TextAlign.Center)
                                     }
                                 }
                             }
@@ -768,11 +781,23 @@ fun BillHistoryScreen(
         }
         AlertDialog(
             onDismissRequest = { selectedSaleForReceipt = null },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 520.dp)
+                .safeDrawingPadding()
+                .padding(horizontal = 24.dp, vertical = 16.dp),
             icon = { Icon(Icons.Filled.Receipt, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
             title = { Text("Digital Receipt") },
             text = {
+                val stackReceiptNet = LocalDensity.current.fontScale >= 1.5f
                 Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
@@ -794,19 +819,37 @@ fun BillHistoryScreen(
                         ReceiptLine("Note", sale.notes)
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Net Paid", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            text = Formatters.currency(sale.amount),
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontFamily = MonoFontFamily,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = customColors.success
-                        )
+                    if (stackReceiptNet) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text("Net Paid", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = Formatters.currency(sale.amount),
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = customColors.success
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Net Paid", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = Formatters.currency(sale.amount),
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = customColors.success
+                            )
+                        }
                     }
                 }
             },
@@ -833,6 +876,7 @@ fun BillHistoryScreen(
             badgeText = if (pendingCount > 0) "$pendingCount OFFLINE QUEUED" else "ALL SYNCED"
         )
 
+        val fontScale = LocalDensity.current.fontScale
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
@@ -841,6 +885,7 @@ fun BillHistoryScreen(
                 .imePadding()
         ) {
             val hPad = responsiveHorizontalPadding(maxWidth)
+            val compactBillCard = maxWidth < 360.dp && fontScale >= 1.5f
             Column(modifier = Modifier.fillMaxSize()) {
                 Column(modifier = Modifier.padding(horizontal = hPad, vertical = 10.dp)) {
                     OutlinedTextField(
@@ -890,32 +935,27 @@ fun BillHistoryScreen(
                                 .testTag("bill_history_card_${sale.id}")
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
                                         text = sale.billNumber,
                                         style = MaterialTheme.typography.labelLarge.copy(fontFamily = MonoFontFamily),
                                         color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    Spacer(Modifier.width(8.dp))
                                     StatusPill(
                                         text = if (record.isPendingSync) "Pending Sync" else "Synced",
                                         color = if (record.isPendingSync) customColors.warning else customColors.success
                                     )
                                 }
                                 Spacer(Modifier.height(6.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                val billDetailsColumn: @Composable (Modifier) -> Unit = { colMod ->
+                                    Column(modifier = colMod) {
                                         Text(
                                             text = sale.itemName,
                                             style = MaterialTheme.typography.titleMedium,
@@ -933,21 +973,54 @@ fun BillHistoryScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    Spacer(Modifier.width(8.dp))
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text(
-                                            text = Formatters.currency(sale.amount),
-                                            style = MaterialTheme.typography.titleLarge.copy(
-                                                fontFamily = MonoFontFamily,
-                                                fontWeight = FontWeight.Bold
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = "Tap for receipt",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
+                                }
+                                if (compactBillCard) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        billDetailsColumn(Modifier.fillMaxWidth())
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = Formatters.currency(sale.amount),
+                                                style = MaterialTheme.typography.titleLarge.copy(
+                                                    fontFamily = MonoFontFamily,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "Tap for receipt",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.align(Alignment.CenterVertically)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        billDetailsColumn(Modifier.weight(1f))
+                                        Spacer(Modifier.width(8.dp))
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                text = Formatters.currency(sale.amount),
+                                                style = MaterialTheme.typography.titleLarge.copy(
+                                                    fontFamily = MonoFontFamily,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "Tap for receipt",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -961,19 +1034,34 @@ fun BillHistoryScreen(
 
 @Composable
 private fun ReceiptLine(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Top
-    ) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.End,
-            modifier = Modifier.weight(1f)
-        )
+    val stackLines = LocalDensity.current.fontScale >= 1.5f
+    if (stackLines) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium
+            )
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
+        ) {
+            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 }

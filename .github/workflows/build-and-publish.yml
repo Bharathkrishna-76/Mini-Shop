@@ -52,6 +52,23 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Verify no credentials are tracked in repository
+        run: |
+          set -e
+          TRACKED_SECRETS=$(git ls-files | grep -E '(^\.env($|\.)|\.jks$|\.p12$|\.pem$|service-account.*\.json$|firebase-adminsdk.*\.json$)' | grep -v '^\.env\.example$' || true)
+          if [ -n "$TRACKED_SECRETS" ]; then
+            echo "::error::Sensitive credential file(s) tracked in Git: $TRACKED_SECRETS"
+            exit 1
+          fi
+          if git grep -nE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' -- ':!firestore.test.js'; then
+            echo "::error::Private key material detected in tracked source."
+            exit 1
+          fi
+          if git grep -nE 'AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}' -- 'app/src/' ; then
+            echo "::error::Hardcoded API key or token detected inside app/src/."
+            exit 1
+          fi
+
       - name: Set up JDK 17
         uses: actions/setup-java@v5
         with:
@@ -156,10 +173,11 @@ jobs:
             fi
           fi
 
-      - name: Run JVM unit tests
+      - name: Run JVM unit and stress tests
         run: |
           gradle :app:testDebugUnitTest \
             --tests "com.example.BillPulseUnitTests" \
+            --tests "com.example.BillPulseStressUnitTests" \
             --tests "com.example.ExampleUnitTest" \
             -Dorg.gradle.jvmargs="-Xmx2560m -Dfile.encoding=UTF-8" \
             -Dorg.gradle.workers.max=2 \
@@ -235,3 +253,8 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             release-artifacts/*
+
+      - name: Clean up decoded keystores and temporary secrets
+        if: always()
+        run: |
+          rm -f my-upload-key.jks candidate-release.jks debug.keystore app/google-services.json .env

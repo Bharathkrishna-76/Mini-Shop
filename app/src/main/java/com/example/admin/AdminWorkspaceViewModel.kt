@@ -113,6 +113,33 @@ class AdminWorkspaceViewModel(
         }
     }
 
+    fun requestShopDelete(shop: Shop, reason: String) {
+        viewModelScope.launch {
+            repository.requestShopDelete(shop, reason).fold(
+                onSuccess = { _actionMessage.value = "Delete request submitted for ${shop.shopName}." },
+                onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to request deletion." }
+            )
+        }
+    }
+
+    fun cancelShopDeleteRequest(shop: Shop) {
+        viewModelScope.launch {
+            repository.cancelShopDeleteRequest(shop).fold(
+                onSuccess = { _actionMessage.value = "Cancelled delete request for ${shop.shopName}." },
+                onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to cancel delete request." }
+            )
+        }
+    }
+
+    fun deleteShop(shop: Shop) {
+        viewModelScope.launch {
+            repository.deleteShop(shop).fold(
+                onSuccess = { _actionMessage.value = "Deleted shop '${shop.shopName}'." },
+                onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to delete shop." }
+            )
+        }
+    }
+
     // --- WORKERS ---
     fun addWorker(
         shop: Shop,
@@ -131,9 +158,17 @@ class AdminWorkspaceViewModel(
         }
     }
 
-    fun updateWorker(worker: Worker, shop: Shop, name: String, email: String, mobile: String) {
+    fun updateWorker(
+        worker: Worker,
+        shop: Shop,
+        name: String,
+        email: String,
+        mobile: String,
+        employeeId: String = worker.employeeId,
+        joiningDate: String = worker.joiningDate
+    ) {
         viewModelScope.launch {
-            repository.updateWorker(worker, shop, name, email, mobile).fold(
+            repository.updateWorker(worker, shop, name, email, mobile, employeeId, joiningDate).fold(
                 onSuccess = { _actionMessage.value = "Worker '$name' updated." },
                 onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to update worker." }
             )
@@ -154,6 +189,33 @@ class AdminWorkspaceViewModel(
             repository.toggleWorkerStatus(worker).fold(
                 onSuccess = { _actionMessage.value = "Status updated for ${worker.name}." },
                 onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to update status." }
+            )
+        }
+    }
+
+    fun requestWorkerDelete(worker: Worker, reason: String) {
+        viewModelScope.launch {
+            repository.requestWorkerDelete(worker, reason).fold(
+                onSuccess = { _actionMessage.value = "Delete request submitted for ${worker.name}." },
+                onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to request deletion." }
+            )
+        }
+    }
+
+    fun cancelWorkerDeleteRequest(worker: Worker) {
+        viewModelScope.launch {
+            repository.cancelWorkerDeleteRequest(worker).fold(
+                onSuccess = { _actionMessage.value = "Cancelled delete request for ${worker.name}." },
+                onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to cancel delete request." }
+            )
+        }
+    }
+
+    fun deleteWorker(worker: Worker) {
+        viewModelScope.launch {
+            repository.deleteWorker(worker).fold(
+                onSuccess = { _actionMessage.value = "Deleted worker '${worker.name}'." },
+                onFailure = { _actionMessage.value = it.localizedMessage ?: "Failed to delete worker." }
             )
         }
     }
@@ -222,6 +284,26 @@ class AdminWorkspaceViewModel(
             repository.runDailyBackup(ownerId).fold(
                 onSuccess = { stamp -> _actionMessage.value = "Backup verified at $stamp." },
                 onFailure = { _actionMessage.value = it.localizedMessage ?: "Backup failed." }
+            )
+        }
+    }
+
+    fun resetWorkspaceData(selection: DataResetSelection) {
+        viewModelScope.launch {
+            repository.resetWorkspaceData(
+                ownerId = ownerId,
+                clearSales = selection.clearSales,
+                clearAuditLogs = selection.clearAuditLogs,
+                resetWorkerTotals = selection.resetWorkerTotals,
+                clearArchivedCatalog = selection.clearArchivedCatalog
+            ).fold(
+                onSuccess = { summary ->
+                    _actionMessage.value =
+                        "Data reset complete: ${summary.deletedSalesCount} bills, ${summary.deletedAuditLogsCount} logs, ${summary.resetWorkersCount} worker totals, ${summary.purgedArchivedCatalogCount} archived items."
+                },
+                onFailure = { err ->
+                    _actionMessage.value = err.localizedMessage ?: "Data reset failed."
+                }
             )
         }
     }

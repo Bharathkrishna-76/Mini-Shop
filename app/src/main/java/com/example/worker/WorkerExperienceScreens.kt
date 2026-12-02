@@ -9,6 +9,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,12 +36,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Payments
-import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Today
 import androidx.compose.material3.Button
@@ -78,6 +80,10 @@ import com.example.ui.components.KpiMetricCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WorkerAvatar
 import com.example.ui.components.responsiveHorizontalPadding
+import com.example.update.AppUpdateChecker
+import com.example.update.AppUpdateReport
+import com.example.update.AppUpdateStatusBannerCard
+import com.example.firebase.AppConfig
 
 @Composable
 fun FirstLoginPhotoScreen(
@@ -219,11 +225,11 @@ fun FirstLoginPhotoScreen(
                             strokeWidth = 2.dp
                         )
                         Spacer(Modifier.width(10.dp))
-                        Text("Compressing & Uploading...")
+                        Text("Compressing & Uploading...", textAlign = TextAlign.Center)
                     } else {
                         Icon(Icons.Filled.CameraAlt, contentDescription = null)
                         Spacer(Modifier.width(10.dp))
-                        Text("Capture Live Photo")
+                        Text("Capture Live Photo", textAlign = TextAlign.Center)
                     }
                 }
 
@@ -242,14 +248,22 @@ fun FirstLoginPhotoScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WorkerDashboardScreen(
     worker: Worker,
     shop: Shop?,
     sales: List<SaleRecord>,
-    onCreateNewBill: () -> Unit
+    onCreateNewBill: () -> Unit,
+    updateReport: AppUpdateReport? = null,
+    isCheckingUpdate: Boolean = false,
+    onCheckUpdate: () -> Unit = {},
+    onOpenUpdateDetails: () -> Unit = {}
 ) {
     val customColors = LocalBillPulseColors.current
+    val effectiveUpdateReport = updateReport ?: remember {
+        AppUpdateChecker.evaluateAppUpdateStatus(appConfig = AppConfig())
+    }
     val today = remember { BillPulseRepository.todayString() }
     val month = remember { BillPulseRepository.monthString() }
 
@@ -282,7 +296,8 @@ fun WorkerDashboardScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
         ) {
             val hPad = responsiveHorizontalPadding(maxWidth)
-            val stackKpis = maxWidth < 340.dp && fontScale >= 1.5f
+            val stackKpis = maxWidth < 320.dp || (maxWidth < 400.dp && fontScale >= 1.5f) || (maxWidth < 460.dp && fontScale >= 1.85f)
+            val compactBillCard = maxWidth < 360.dp && fontScale >= 1.5f
 
             LazyColumn(
                 contentPadding = PaddingValues(hPad),
@@ -338,7 +353,7 @@ fun WorkerDashboardScreen(
                             KpiMetricCard(
                                 label = "Bills Created Today",
                                 value = todaySales.size.toString(),
-                                icon = Icons.Filled.ReceiptLong,
+                                icon = Icons.AutoMirrored.Filled.ReceiptLong,
                                 accentColor = MaterialTheme.colorScheme.tertiary,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -358,7 +373,7 @@ fun WorkerDashboardScreen(
                             KpiMetricCard(
                                 label = "Bills Created Today",
                                 value = todaySales.size.toString(),
-                                icon = Icons.Filled.ReceiptLong,
+                                icon = Icons.AutoMirrored.Filled.ReceiptLong,
                                 accentColor = MaterialTheme.colorScheme.tertiary,
                                 modifier = Modifier.weight(1f)
                             )
@@ -406,14 +421,13 @@ fun WorkerDashboardScreen(
                     items(sales.take(10), key = { it.sale.id }) { record ->
                         val sale = record.sale
                         GlassCard(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                            if (compactBillCard) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
                                     Text(
                                         text = sale.itemName,
                                         style = MaterialTheme.typography.titleSmall,
@@ -427,24 +441,73 @@ fun WorkerDashboardScreen(
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = Formatters.currency(sale.amount),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        StatusPill(
+                                            text = if (record.isPendingSync) "Pending Sync" else "Synced",
+                                            color = if (record.isPendingSync) customColors.warning else customColors.success
+                                        )
+                                    }
                                 }
-                                Spacer(Modifier.width(8.dp))
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(
-                                        text = Formatters.currency(sale.amount),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    StatusPill(
-                                        text = if (record.isPendingSync) "Pending Sync" else "Synced",
-                                        color = if (record.isPendingSync) customColors.warning else customColors.success
-                                    )
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = sale.itemName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${sale.billNumber} • ${sale.paymentModeEnum().label}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = Formatters.currency(sale.amount),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        StatusPill(
+                                            text = if (record.isPendingSync) "Pending Sync" else "Synced",
+                                            color = if (record.isPendingSync) customColors.warning else customColors.success
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                item {
+                    AppUpdateStatusBannerCard(
+                        report = effectiveUpdateReport,
+                        isChecking = isCheckingUpdate,
+                        onCheckNow = onCheckUpdate,
+                        onOpenDetails = onOpenUpdateDetails
+                    )
+                }
+
+                item { Spacer(Modifier.height(8.dp)) }
             }
         }
     }

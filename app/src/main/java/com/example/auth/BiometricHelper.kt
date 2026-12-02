@@ -22,9 +22,13 @@ object BiometricHelper {
     }
 
     fun isBiometricAvailable(context: Context): Boolean {
-        val manager = BiometricManager.from(context)
-        val result = manager.canAuthenticate(allowedAuthenticators())
-        return result == BiometricManager.BIOMETRIC_SUCCESS
+        return try {
+            val manager = BiometricManager.from(context)
+            val result = manager.canAuthenticate(allowedAuthenticators())
+            result == BiometricManager.BIOMETRIC_SUCCESS
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun showBiometricPrompt(

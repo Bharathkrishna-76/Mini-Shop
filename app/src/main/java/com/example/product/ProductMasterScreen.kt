@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -50,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -142,6 +145,7 @@ fun ProductMasterScreen(
                 onBackClick = onBack
             )
 
+            val fontScale = LocalDensity.current.fontScale
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
@@ -150,6 +154,7 @@ fun ProductMasterScreen(
                     .imePadding()
             ) {
                 val hPad = responsiveHorizontalPadding(maxWidth)
+                val compactCatalogCard = maxWidth < 360.dp && fontScale >= 1.5f
                 Column(modifier = Modifier.fillMaxSize()) {
                     OutlinedTextField(
                         value = searchQuery,
@@ -208,14 +213,8 @@ fun ProductMasterScreen(
                                     .fillMaxWidth()
                                     .testTag("catalog_card_${item.id}")
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(16.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                val infoContent: @Composable (Modifier) -> Unit = { colMod ->
+                                    Column(modifier = colMod) {
                                         FlowRow(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -254,20 +253,25 @@ fun ProductMasterScreen(
                                             color = customColors.success
                                         )
                                     }
-                                    Spacer(Modifier.width(8.dp))
+                                }
+                                val actionButtons: @Composable () -> Unit = {
                                     Row {
                                         IconButton(
                                             onClick = {
                                                 editingItem = item
                                                 showDialog = true
                                             },
-                                            modifier = Modifier.testTag("edit_catalog_${item.id}")
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("edit_catalog_${item.id}")
                                         ) {
                                             Icon(Icons.Filled.Edit, contentDescription = "Edit ${item.name}")
                                         }
                                         IconButton(
                                             onClick = { onSetActive(item, !item.active) },
-                                            modifier = Modifier.testTag("archive_catalog_${item.id}")
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("archive_catalog_${item.id}")
                                         ) {
                                             Icon(
                                                 imageVector = if (item.active) Icons.Filled.Archive else Icons.Filled.Restore,
@@ -275,6 +279,34 @@ fun ProductMasterScreen(
                                                 tint = if (item.active) MaterialTheme.colorScheme.error else customColors.success
                                             )
                                         }
+                                    }
+                                }
+                                if (compactCatalogCard) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        infoContent(Modifier.fillMaxWidth())
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.End
+                                        ) {
+                                            actionButtons()
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        infoContent(Modifier.weight(1f))
+                                        Spacer(Modifier.width(8.dp))
+                                        actionButtons()
                                     }
                                 }
                             }
@@ -310,7 +342,8 @@ private fun CatalogFormDialog(
         modifier = Modifier
             .fillMaxWidth()
             .widthIn(max = 520.dp)
-            .padding(horizontal = 24.dp),
+            .safeDrawingPadding()
+            .padding(horizontal = 24.dp, vertical = 16.dp),
         title = { Text(if (initialItem == null) "Add Service / Product" else "Edit Catalog Item") },
         text = {
             Column(

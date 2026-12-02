@@ -9,6 +9,8 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -18,6 +20,7 @@ import com.example.firebase.AdminStatus
 import com.example.firebase.AppConfig
 import com.example.firebase.BillPulseRepository
 import com.example.firebase.FirebaseClient
+import com.example.firebase.LicenseStatus
 import com.example.firebase.Worker
 import com.example.firebase.WorkerStatus
 import com.example.firebase.Workspace
@@ -46,11 +49,79 @@ sealed interface AuthRouteState {
     data object Unauthenticated : AuthRouteState
     data class BiometricGate(val user: FirebaseUser) : AuthRouteState
     data class ResolvingRole(val user: FirebaseUser) : AuthRouteState
-    data class MaintenanceBlocked(val message: String, val isGlobal: Boolean) : AuthRouteState
+    data class MaintenanceBlocked(
+        val message: String,
+        val isGlobal: Boolean,
+        val workspaceOwnerId: String? = null
+    ) : AuthRouteState
     data class SuperAdminReady(val user: FirebaseUser, val workspace: Workspace) : AuthRouteState
     data class AdminReady(val user: FirebaseUser, val workspace: Workspace, val adminAccount: AdminAccount? = null) : AuthRouteState
     data class WorkerFirstLoginPhoto(val user: FirebaseUser, val worker: Worker) : AuthRouteState
     data class WorkerReady(val user: FirebaseUser, val worker: Worker) : AuthRouteState
+}
+
+internal sealed interface RoleAccessDecision {
+    data object SuperAdminAccess : RoleAccessDecision
+    data class AdminAccess(val adminAccount: AdminAccount) : RoleAccessDecision
+    data class WorkerAccess(
+        val worker: Worker,
+        val requiresFirstLoginPhoto: Boolean,
+        val blockedByWorkspaceMaintenance: Boolean,
+        val maintenanceMessage: String
+    ) : RoleAccessDecision
+    data class Denied(val reason: String) : RoleAccessDecision
+}
+
+internal fun evaluateRoleAccessDecision(
+    userEmail: String,
+    adminAccount: AdminAccount?,
+    worker: Worker?,
+    workerWorkspace: Workspace?,
+    nowMillis: Long = System.currentTimeMillis()
+): RoleAccessDecision {
+    val cleanEmail = userEmail.trim().lowercase(java.util.Locale.US)
+    if (cleanEmail == BillPulseRepository.SUPER_ADMIN_EMAIL) {
+        return RoleAccessDecision.SuperAdminAccess
+    }
+    if (adminAccount != null) {
+        if (adminAccount.statusEnum() == AdminStatus.INACTIVE) {
+            return RoleAccessDecision.Denied(
+                "Login Denied: Admin account '${adminAccount.email}' is inactive. Contact Super Admin (${BillPulseRepository.SUPER_ADMIN_EMAIL})."
+            )
+        }
+        if (adminAccount.licenseExpiresAtMillis <= 0L) {
+            return RoleAccessDecision.Denied(
+                "Login Denied: License validity period for '${adminAccount.email}' is missing or expired. Contact Super Admin (${BillPulseRepository.SUPER_ADMIN_EMAIL})."
+            )
+        }
+        return when (adminAccount.effectiveLicenseStatus(nowMillis)) {
+            LicenseStatus.DEACTIVATED -> RoleAccessDecision.Denied(
+                "Login Denied: License for '${adminAccount.email}' is deactivated. Contact Super Admin (${BillPulseRepository.SUPER_ADMIN_EMAIL})."
+            )
+            LicenseStatus.EXPIRED -> RoleAccessDecision.Denied(
+                "Login Denied: License for '${adminAccount.email}' expired on ${BillPulseRepository.formatEpochDate(adminAccount.licenseExpiresAtMillis)}. Contact Super Admin (${BillPulseRepository.SUPER_ADMIN_EMAIL}) to renew."
+            )
+            LicenseStatus.ACTIVE -> RoleAccessDecision.AdminAccess(adminAccount)
+        }
+    }
+    if (worker != null) {
+        if (worker.statusEnum() == WorkerStatus.INACTIVE) {
+            return RoleAccessDecision.Denied(
+                "Login Denied: Worker account '${worker.email}' is inactive. Contact your Admin."
+            )
+        }
+        val blocked = workerWorkspace?.maintenanceMode == true
+        return RoleAccessDecision.WorkerAccess(
+            worker = worker,
+            requiresFirstLoginPhoto = !worker.firstLoginDone,
+            blockedByWorkspaceMaintenance = blocked,
+            maintenanceMessage = workerWorkspace?.maintenanceMessage ?: "Workspace maintenance is currently active."
+        )
+    }
+    val displayEmail = cleanEmail.ifBlank { "This account" }
+    return RoleAccessDecision.Denied(
+        "Login Denied: '$displayEmail' is not authorized. Ask the Super Admin (${BillPulseRepository.SUPER_ADMIN_EMAIL}) to add you as an Admin, or ask your Admin to invite you as a Worker."
+    )
 }
 
 internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
@@ -134,7 +205,12 @@ class AuthViewModel(
     }
 
     fun refreshSession() {
-        auth.currentUser?.let { resolveUserRole(it) }
+        val current = auth.currentUser
+        if (current != null) {
+            resolveUserRole(current)
+        } else {
+            _routeState.value = AuthRouteState.Unauthenticated
+        }
     }
 
     private fun resolveUserRole(user: FirebaseUser) {
@@ -145,7 +221,6 @@ class AuthViewModel(
             try {
                 val userEmail = user.email?.trim()?.lowercase(java.util.Locale.US).orEmpty()
 
-                // 1. Strictly ONE Super Admin (manages all Admins & global governance)
                 if (userEmail == BillPulseRepository.SUPER_ADMIN_EMAIL) {
                     val existingWs = repository.getWorkspaceOnce(user.uid)
                     if (existingWs != null) {
@@ -169,73 +244,80 @@ class AuthViewModel(
                     return@launch
                 }
 
-                // 2. Super-Admin-authorized Admins (manage their own Shops, Workers, Catalog & Billing)
+                // Check Super Admin Global Remote Kill-Switch from server before granting Admin/Worker access
+                val globalConfig = repository.fetchAppConfigFromServer().getOrNull()
+                if (globalConfig?.maintenanceMode == true) {
+                    _routeState.value = AuthRouteState.MaintenanceBlocked(
+                        message = globalConfig.maintenanceMessage.ifBlank {
+                            "Platform maintenance is currently active by Super Admin."
+                        },
+                        isGlobal = true
+                    )
+                    return@launch
+                }
+
                 val adminAccount = repository.findAdminForCurrentUser()
-                if (adminAccount != null) {
-                    if (adminAccount.statusEnum() == AdminStatus.INACTIVE) {
-                        denyUnauthorizedLogin(
-                            "Login Denied: Admin account '${adminAccount.email}' is inactive. Contact Super Admin (${BillPulseRepository.SUPER_ADMIN_EMAIL})."
-                        )
-                        return@launch
+                val worker = if (adminAccount == null) repository.findWorkerForCurrentUser() else null
+                val workerWs = if (worker != null && worker.statusEnum() == WorkerStatus.ACTIVE) {
+                    repository.getWorkspaceOnce(worker.ownerId)
+                } else null
+
+                when (val decision = evaluateRoleAccessDecision(userEmail, adminAccount, worker, workerWs)) {
+                    RoleAccessDecision.SuperAdminAccess -> Unit
+                    is RoleAccessDecision.Denied -> {
+                        denyUnauthorizedLogin(decision.reason)
                     }
-                    val claimResult = repository.claimAdminSessionIfNeeded(adminAccount)
-                    if (claimResult.isFailure) {
-                        denyUnauthorizedLogin(
-                            "Login Denied: Unable to verify Admin session (${claimResult.exceptionOrNull()?.localizedMessage ?: "error"})."
-                        )
-                        return@launch
-                    }
-                    val existingWs = repository.getWorkspaceOnce(user.uid)
-                    if (existingWs != null) {
-                        repository.ensureDefaultShopIfEmpty(user.uid)
-                        _routeState.value = AuthRouteState.AdminReady(user, existingWs, adminAccount)
-                    } else {
-                        val bizName = adminAccount.businessName.ifBlank {
-                            user.displayName?.takeIf { it.isNotBlank() }?.let { "$it Enterprise" } ?: "Retail Workspace"
+                    is RoleAccessDecision.AdminAccess -> {
+                        val acct = decision.adminAccount
+                        val claimResult = repository.claimAdminSessionIfNeeded(acct)
+                        if (claimResult.isFailure) {
+                            denyUnauthorizedLogin(
+                                "Login Denied: Unable to verify Admin session (${claimResult.exceptionOrNull()?.localizedMessage ?: "error"})."
+                            )
+                            return@launch
                         }
-                        val created = repository.createOrEnsureWorkspace(bizName)
-                        created.fold(
-                            onSuccess = { ws ->
-                                _routeState.value = AuthRouteState.AdminReady(user, ws, adminAccount)
-                            },
-                            onFailure = { err ->
-                                denyUnauthorizedLogin(
-                                    "Login Denied: Failed to initialize Admin workspace (${err.localizedMessage ?: "error"})."
+                        val existingWs = repository.getWorkspaceOnce(user.uid)
+                        if (existingWs != null) {
+                            repository.ensureDefaultShopIfEmpty(user.uid)
+                            _routeState.value = AuthRouteState.AdminReady(user, existingWs, acct)
+                        } else {
+                            val bizName = acct.businessName.ifBlank {
+                                user.displayName?.takeIf { it.isNotBlank() }?.let { "$it Enterprise" } ?: "Retail Workspace"
+                            }
+                            val created = repository.createOrEnsureWorkspace(bizName)
+                            created.fold(
+                                onSuccess = { ws ->
+                                    _routeState.value = AuthRouteState.AdminReady(user, ws, acct)
+                                },
+                                onFailure = { err ->
+                                    denyUnauthorizedLogin(
+                                        "Login Denied: Failed to initialize Admin workspace (${err.localizedMessage ?: "error"})."
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    is RoleAccessDecision.WorkerAccess -> {
+                        val activeWorker = decision.worker
+                        repository.claimWorkerUidIfNeeded(activeWorker)
+                        when {
+                            decision.blockedByWorkspaceMaintenance -> {
+                                _routeState.value = AuthRouteState.MaintenanceBlocked(
+                                    message = decision.maintenanceMessage,
+                                    isGlobal = false,
+                                    workspaceOwnerId = activeWorker.ownerId
                                 )
                             }
-                        )
+                            decision.requiresFirstLoginPhoto -> {
+                                _routeState.value = AuthRouteState.WorkerFirstLoginPhoto(user, activeWorker)
+                            }
+                            else -> {
+                                _routeState.value = AuthRouteState.WorkerReady(user, activeWorker)
+                            }
+                        }
                     }
-                    return@launch
                 }
-
-                // 3. Check Admin-invited Worker record by UID or Gmail
-                val worker = repository.findWorkerForCurrentUser()
-                if (worker != null) {
-                    if (worker.statusEnum() == WorkerStatus.INACTIVE) {
-                        denyUnauthorizedLogin(
-                            "Login Denied: Worker account '${worker.email}' is inactive. Contact your Admin."
-                        )
-                        return@launch
-                    }
-                    repository.claimWorkerUidIfNeeded(worker)
-                    val ws = repository.getWorkspaceOnce(worker.ownerId)
-                    if (ws != null && ws.maintenanceMode) {
-                        _routeState.value = AuthRouteState.MaintenanceBlocked(ws.maintenanceMessage, false)
-                        return@launch
-                    }
-                    if (!worker.firstLoginDone) {
-                        _routeState.value = AuthRouteState.WorkerFirstLoginPhoto(user, worker)
-                    } else {
-                        _routeState.value = AuthRouteState.WorkerReady(user, worker)
-                    }
-                    return@launch
-                }
-
-                // 4. Unauthorized user -> strictly deny login and sign out immediately
-                val displayEmail = userEmail.ifBlank { "This account" }
-                denyUnauthorizedLogin(
-                    "Login Denied: '$displayEmail' is not authorized. Ask the Super Admin (${BillPulseRepository.SUPER_ADMIN_EMAIL}) to add you as an Admin, or ask your Admin to invite you as a Worker."
-                )
+                return@launch
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -266,8 +348,33 @@ class AuthViewModel(
     }
 
     fun checkGlobalKillSwitch(config: AppConfig, currentRoute: AuthRouteState) {
-        if (config.maintenanceMode && currentRoute !is AuthRouteState.SuperAdminReady) {
-            _routeState.value = AuthRouteState.MaintenanceBlocked(config.maintenanceMessage, true)
+        val blockableRole = currentRoute is AuthRouteState.AdminReady ||
+            currentRoute is AuthRouteState.WorkerReady ||
+            currentRoute is AuthRouteState.WorkerFirstLoginPhoto ||
+            (currentRoute is AuthRouteState.MaintenanceBlocked && !currentRoute.isGlobal)
+        if (config.maintenanceMode && blockableRole) {
+            _routeState.value = AuthRouteState.MaintenanceBlocked(config.maintenanceMessage, isGlobal = true)
+        } else if (!config.maintenanceMode && currentRoute is AuthRouteState.MaintenanceBlocked && currentRoute.isGlobal) {
+            refreshSession()
+        }
+    }
+
+    fun checkWorkspaceKillSwitch(workspace: Workspace?, currentRoute: AuthRouteState) {
+        if (workspace == null) return
+        val blockableWorker = currentRoute is AuthRouteState.WorkerReady ||
+            currentRoute is AuthRouteState.WorkerFirstLoginPhoto
+        if (workspace.maintenanceMode && blockableWorker) {
+            _routeState.value = AuthRouteState.MaintenanceBlocked(
+                message = workspace.maintenanceMessage,
+                isGlobal = false,
+                workspaceOwnerId = workspace.ownerId
+            )
+        } else if (!workspace.maintenanceMode &&
+            currentRoute is AuthRouteState.MaintenanceBlocked &&
+            !currentRoute.isGlobal &&
+            currentRoute.workspaceOwnerId == workspace.ownerId
+        ) {
+            refreshSession()
         }
     }
 
@@ -292,12 +399,14 @@ class AuthViewModel(
                 val cred = credentialManager.getCredential(activityContext, request).credential
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                    auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                     _biometricPassed.value = true
+                    auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 }
             } catch (e: CancellationException) {
+                _biometricPassed.value = false
                 throw e
             } catch (_: Exception) {
+                _biometricPassed.value = false
                 // Silent auto sign-in fallback handled by visible Google Sign-In button
             }
         }
@@ -321,11 +430,31 @@ class AuthViewModel(
         _authError.value = null
         viewModelScope.launch {
             try {
-                val cred = credentialManager.getCredential(credentialContext, request).credential
+                val cred = try {
+                    credentialManager.getCredential(credentialContext, request).credential
+                } catch (primaryErr: Exception) {
+                    // Android 7-11 (API 24-30) devices with older Play Services sometimes fail GetSignInWithGoogleOption
+                    // but succeed with GetGoogleIdOption (filterByAuthorizedAccounts = false).
+                    if (primaryErr is GetCredentialProviderConfigurationException ||
+                        primaryErr is GetCredentialUnsupportedException
+                    ) {
+                        val fallbackOption = GetGoogleIdOption.Builder()
+                            .setFilterByAuthorizedAccounts(false)
+                            .setServerClientId(clientId)
+                            .setAutoSelectEnabled(false)
+                            .build()
+                        val fallbackRequest = GetCredentialRequest.Builder()
+                            .addCredentialOption(fallbackOption)
+                            .build()
+                        credentialManager.getCredential(credentialContext, fallbackRequest).credential
+                    } else {
+                        throw primaryErr
+                    }
+                }
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                    auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                     _biometricPassed.value = true
+                    auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                     _authLoading.value = false
                     auth.currentUser?.let { evaluateCurrentUser(it, forceResolve = false) }
                 } else {
@@ -334,17 +463,31 @@ class AuthViewModel(
                 }
             } catch (e: GetCredentialCancellationException) {
                 Log.w(TAG, "Google Sign-In cancelled or dismissed: ${e.message}", e)
+                _biometricPassed.value = false
                 _authLoading.value = false
                 _authError.value = "Google Sign-In was cancelled. Choose an authorized Google account to continue."
             } catch (e: NoCredentialException) {
                 Log.w(TAG, "No Google credentials found: ${e.message}", e)
+                _biometricPassed.value = false
                 _authLoading.value = false
                 _authError.value = "No Google account found on this device. Add an authorized Google account in device Settings and try again."
+            } catch (e: GetCredentialProviderConfigurationException) {
+                Log.e(TAG, "Credential provider unavailable on this Android version", e)
+                _biometricPassed.value = false
+                _authLoading.value = false
+                _authError.value = "Google Sign-In requires updated Google Play Services on this device. Update Google Play Services from Play Store and retry."
+            } catch (e: GetCredentialUnsupportedException) {
+                Log.e(TAG, "Credential Manager unsupported on device", e)
+                _biometricPassed.value = false
+                _authLoading.value = false
+                _authError.value = "Google Play Services Credential Provider is unavailable. Update Google Play Services and ensure a Google account is added."
             } catch (e: CancellationException) {
+                _biometricPassed.value = false
                 _authLoading.value = false
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Google Sign-In failed", e)
+                _biometricPassed.value = false
                 _authLoading.value = false
                 _authError.value = e.localizedMessage ?: "Google Sign-In failed."
             }

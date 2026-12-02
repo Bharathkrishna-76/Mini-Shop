@@ -64,6 +64,9 @@ import com.example.settings.SettingsScreen
 import com.example.shop.ShopManagementScreen
 import com.example.theme.ThemeViewModel
 import com.example.theme.UserSettingsState
+import com.example.update.AppUpdateDetailsDialog
+import com.example.update.AppUpdateSeverity
+import com.example.update.rememberAppUpdateController
 import com.example.worker.WorkerManagementScreen
 import com.google.firebase.auth.FirebaseUser
 import kotlinx.serialization.Serializable
@@ -124,6 +127,21 @@ fun SuperAdminShell(
     val catalog = (catalogState as? UiState.Success)?.data.orEmpty()
     val sales = (salesState as? UiState.Success)?.data.orEmpty()
     val auditLogs = (auditLogsState as? UiState.Success)?.data.orEmpty()
+    val updateController = rememberAppUpdateController(
+        repository = repository,
+        appConfig = appConfig,
+        autoPromptOnStartup = true
+    )
+
+    if (updateController.showDetailsDialog) {
+        AppUpdateDetailsDialog(
+            report = updateController.report,
+            isChecking = updateController.isChecking,
+            onCheckNow = updateController::checkNow,
+            onDismiss = updateController::dismissDetails,
+            isMandatory = updateController.report.severity == AppUpdateSeverity.REQUIRED_UPDATE
+        )
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(actionMessage) {
@@ -191,9 +209,20 @@ fun SuperAdminShell(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
 
+        val navHostBottomInsets = if (useRail) {
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)
+        } else {
+            WindowInsets(0.dp)
+        }
+
         Scaffold(
             contentWindowInsets = WindowInsets(0.dp),
-            snackbarHost = { SnackbarHost(snackbarHostState) },
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = if (useRail) Modifier.windowInsetsPadding(navHostBottomInsets) else Modifier
+                )
+            },
             bottomBar = {
                 if (!useRail) {
                     NavigationBar {
@@ -269,7 +298,10 @@ fun SuperAdminShell(
                 NavHost(
                     navController = navController,
                     startDestination = SuperAdminDest.Dashboard,
-                    modifier = Modifier.weight(1f).fillMaxHeight()
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .windowInsetsPadding(navHostBottomInsets)
                 ) {
                     composable<SuperAdminDest.Dashboard> {
                         SuperAdminDashboardScreen(
@@ -287,7 +319,11 @@ fun SuperAdminShell(
                             onNavigateAnalytics = { navigateTopTab(SuperAdminDest.Analytics) },
                             onNavigateReports = { navigateSubRoute(SuperAdminDest.Reports) },
                             onNavigateControl = { navigateSubRoute(SuperAdminDest.Control) },
-                            onNavigateHistory = { navigateSubRoute(SuperAdminDest.History) }
+                            onNavigateHistory = { navigateSubRoute(SuperAdminDest.History) },
+                            updateReport = updateController.report,
+                            isCheckingUpdate = updateController.isChecking,
+                            onCheckUpdate = updateController::checkNow,
+                            onOpenUpdateDetails = updateController::openDetails
                         )
                     }
                     composable<SuperAdminDest.Admins> {
@@ -297,9 +333,14 @@ fun SuperAdminShell(
                             shops = shops,
                             workers = workers,
                             sales = sales,
-                            onAddAdmin = superVm::addAdmin,
+                            onAddAdmin = { n, e, b, m -> superVm.addAdmin(n, e, b, m) },
                             onUpdateAdmin = superVm::updateAdmin,
-                            onToggleStatus = superVm::toggleAdminStatus
+                            onToggleStatus = superVm::toggleAdminStatus,
+                            onAddAdminWithLicense = superVm::addAdmin,
+                            onActivateLicense = superVm::activateAdminLicense,
+                            onDeactivateLicense = superVm::deactivateAdminLicense,
+                            onRenewLicense = superVm::renewAdminLicense,
+                            onDeleteAdmin = superVm::deleteAdmin
                         )
                     }
                     composable<SuperAdminDest.Shops> {
@@ -307,13 +348,25 @@ fun SuperAdminShell(
                             shops = shops,
                             workers = workers,
                             sales = sales,
-                            onAddShop = superVm::addShop,
+                            onAddShop = { n, a, p -> superVm.addShop(n, a, p) },
                             onUpdateShop = superVm::updateShop,
                             onToggleStatus = superVm::toggleShopStatus,
+                            workspaceOptions = workspaces,
+                            onAddShopToOwner = superVm::addShop,
+                            onRequestDeleteShop = superVm::requestShopDelete,
+                            onCancelDeleteRequest = superVm::cancelShopDeleteRequest,
+                            onDeleteShop = superVm::deleteShop,
                             onBack = navigateBackToDashboard
                         )
                     }
                     composable<SuperAdminDest.Workers> {
+                        val blockedEmails = remember(admins, workspaces) {
+                            (admins.map { it.email } +
+                                workspaces.map { it.ownerEmail } +
+                                listOf(BillPulseRepository.SUPER_ADMIN_EMAIL))
+                                .filter { it.isNotBlank() }
+                                .toSet()
+                        }
                         WorkerManagementScreen(
                             workers = workers,
                             shops = shops,
@@ -321,6 +374,10 @@ fun SuperAdminShell(
                             onUpdateWorker = superVm::updateWorker,
                             onResetPin = superVm::resetWorkerPin,
                             onToggleStatus = superVm::toggleWorkerStatus,
+                            blockedEmails = blockedEmails,
+                            onRequestDeleteWorker = superVm::requestWorkerDelete,
+                            onCancelDeleteRequest = superVm::cancelWorkerDeleteRequest,
+                            onDeleteWorker = superVm::deleteWorker,
                             onBack = navigateBackToDashboard
                         )
                     }
@@ -361,7 +418,12 @@ fun SuperAdminShell(
                             onToggleGlobalKillSwitch = superVm::setGlobalKillSwitch,
                             onRunDailyBackup = superVm::triggerDailyBackup,
                             isSuperAdmin = true,
-                            onBack = navigateBackToDashboard
+                            onBack = navigateBackToDashboard,
+                            updateReport = updateController.report,
+                            isCheckingUpdate = updateController.isChecking,
+                            onCheckUpdate = updateController::checkNow,
+                            onPublishReleaseInfo = superVm::publishAppRelease,
+                            onResetWorkspaceData = superVm::resetWorkspaceData
                         )
                     }
                     composable<SuperAdminDest.Profile> {
@@ -383,7 +445,14 @@ fun SuperAdminShell(
                             onSelectThemeMode = themeViewModel::setThemeMode,
                             onToggleBiometric = themeViewModel::setBiometricEnabled,
                             onToggleNotifications = themeViewModel::setNotificationsEnabled,
-                            onAcceptTerms = { themeViewModel.setTermsAccepted(true) }
+                            onAcceptTerms = { themeViewModel.setTermsAccepted(true) },
+                            appConfig = appConfig,
+                            updateReport = updateController.report,
+                            isCheckingUpdate = updateController.isChecking,
+                            onCheckUpdate = updateController::checkNow,
+                            isSuperAdmin = true,
+                            onPublishReleaseInfo = superVm::publishAppRelease,
+                            onResetWorkspaceData = superVm::resetWorkspaceData
                         )
                     }
                 }

@@ -26,9 +26,10 @@ service cloud.firestore {
 
     function hasVerifiedEmail() {
       return isSignedIn() &&
-             request.auth.token.email_verified == true &&
-             request.auth.token.email is string &&
-             request.auth.token.email.size() >= 3;
+             request.auth.token.get('email', '') is string &&
+             request.auth.token.get('email', '').size() >= 3 &&
+             (request.auth.token.get('email_verified', false) == true ||
+              request.auth.token.get('firebase', {}).get('sign_in_provider', '') == 'google.com');
     }
 
     function callerEmail() {
@@ -44,20 +45,62 @@ service cloud.firestore {
       return /databases/$(database)/documents/admin_sessions/$(request.auth.uid);
     }
 
+    function isAdminDocActiveAndLicensed(adminData) {
+      return adminData.status == 'ACTIVE' &&
+             adminData.email == callerEmail() &&
+             adminData.role == 'ADMIN' &&
+             adminData.licenseStatus == 'ACTIVE' &&
+             adminData.licenseExpiresAtMillis is number &&
+             adminData.licenseExpiresAtMillis > request.time.toMillis();
+    }
+
     function isInvitedActiveAdmin() {
       return hasVerifiedEmail() &&
              exists(adminSessionPath()) &&
              exists(/databases/$(database)/documents/admins/$(get(adminSessionPath()).data.adminDocId)) &&
-             get(/databases/$(database)/documents/admins/$(get(adminSessionPath()).data.adminDocId)).data.status == 'ACTIVE' &&
-             get(/databases/$(database)/documents/admins/$(get(adminSessionPath()).data.adminDocId)).data.email == callerEmail();
+             isAdminDocActiveAndLicensed(get(/databases/$(database)/documents/admins/$(get(adminSessionPath()).data.adminDocId)).data);
     }
 
     function isAdmin() {
       return isSuperAdmin() || isInvitedActiveAdmin();
     }
 
+    function isOwnerOrSuperAdmin(ownerId) {
+      return isSuperAdmin() || (ownerId == request.auth.uid && isInvitedActiveAdmin());
+    }
+
+    function canCreateSaleForShopAndWorker(data) {
+      let shopPath = /databases/$(database)/documents/shops/$(data.shopId);
+      let workerPath = /databases/$(database)/documents/workers/$(data.workerId);
+      let shop = get(shopPath).data;
+      let worker = get(workerPath).data;
+      return exists(shopPath) &&
+             shop.ownerId == data.ownerId &&
+             shop.status == 'ACTIVE' &&
+             (
+               isOwnerOrSuperAdmin(shop.ownerId) ||
+               (
+                 data.workerUid == request.auth.uid &&
+                 ((request.auth.uid in shop.memberUids) ||
+                  (hasVerifiedEmail() && callerEmail() in shop.memberEmails)) &&
+                 exists(workerPath) &&
+                 worker.status == 'ACTIVE' &&
+                 worker.shopId == data.shopId &&
+                 (worker.workerUid == request.auth.uid ||
+                  (hasVerifiedEmail() && worker.email == callerEmail()))
+               )
+             );
+    }
+
     function isBoundedString(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidGmail(email) {
+      return email is string &&
+             email.size() >= 11 &&
+             email.size() <= 120 &&
+             email.matches('^[a-z0-9._%+\\-]+@gmail\\.com$');
     }
 
     function isValidServerTimestamp(ts) {
@@ -70,6 +113,12 @@ service cloud.firestore {
              isBoundedString(data.maintenanceMessage, 0, 300) &&
              data.backupEnabled is bool &&
              (!('lastBackupDate' in data) || isBoundedString(data.lastBackupDate, 0, 32)) &&
+             (!('latestVersionCode' in data) || (data.latestVersionCode is int && data.latestVersionCode >= 0 && data.latestVersionCode <= 9999999)) &&
+             (!('latestVersionName' in data) || isBoundedString(data.latestVersionName, 0, 40)) &&
+             (!('minimumVersionCode' in data) || (data.minimumVersionCode is int && data.minimumVersionCode >= 0 && data.minimumVersionCode <= 9999999)) &&
+             (!('releaseNotes' in data) || isBoundedString(data.releaseNotes, 0, 800)) &&
+             (!('releaseUrl' in data) || (data.releaseUrl is string && data.releaseUrl.size() <= 500 && (data.releaseUrl == '' || data.releaseUrl.matches('^https://.*$')))) &&
+             (!('githubRepo' in data) || (data.githubRepo is string && data.githubRepo.size() <= 120 && (data.githubRepo == '' || data.githubRepo.matches('^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$')))) &&
              isBoundedString(data.updatedBy, 1, 128) &&
              isValidServerTimestamp(data.updatedAt);
     }
@@ -77,13 +126,19 @@ service cloud.firestore {
     function isValidAdminAccount(data) {
       return isValidId(data.ownerId) &&
              data.adminUid is string && data.adminUid.size() <= 128 &&
-             isBoundedString(data.name, 2, 80) &&
-             isBoundedString(data.email, 3, 120) &&
+             isBoundedString(data.name, 1, 80) &&
+             isValidGmail(data.email) &&
              data.email != 'echo.cloud76@gmail.com' &&
-             isBoundedString(data.businessName, 2, 100) &&
-             isBoundedString(data.mobile, 5, 20) &&
+             isBoundedString(data.businessName, 1, 100) &&
+             isBoundedString(data.mobile, 3, 24) &&
              data.role == 'ADMIN' &&
              data.status in ['ACTIVE', 'INACTIVE'] &&
+             isBoundedString(data.licenseKey, 4, 40) &&
+             data.licensePlan in ['MONTHLY_30', 'QUARTERLY_90', 'HALF_YEAR_180', 'YEARLY_365', 'CUSTOM'] &&
+             data.licenseStatus in ['ACTIVE', 'DEACTIVATED', 'EXPIRED'] &&
+             data.licenseStartedAtMillis is number && data.licenseStartedAtMillis > 0 &&
+             data.licenseExpiresAtMillis is number && data.licenseExpiresAtMillis >= data.licenseStartedAtMillis &&
+             (!('licenseNotes' in data) || isBoundedString(data.licenseNotes, 0, 200)) &&
              isValidServerTimestamp(data.createdAt) &&
              isValidServerTimestamp(data.updatedAt);
     }
@@ -119,6 +174,9 @@ service cloud.firestore {
              (data.memberUids.size() == 0 || data.memberUids[0] is string) &&
              data.memberEmails is list && data.memberEmails.size() <= 50 &&
              (data.memberEmails.size() == 0 || data.memberEmails[0] is string) &&
+             (!('deleteRequested' in data) || data.deleteRequested is bool) &&
+             (!('deleteRequestReason' in data) || isBoundedString(data.deleteRequestReason, 0, 240)) &&
+             (!('deleteRequestedBy' in data) || isBoundedString(data.deleteRequestedBy, 0, 120)) &&
              isValidServerTimestamp(data.createdAt) &&
              isValidServerTimestamp(data.updatedAt);
     }
@@ -130,16 +188,20 @@ service cloud.firestore {
              data.workerUid is string && data.workerUid.size() <= 128 &&
              isBoundedString(data.employeeId, 2, 32) &&
              isBoundedString(data.name, 2, 80) &&
-             isBoundedString(data.email, 3, 120) &&
+             isValidGmail(data.email) &&
+             data.email != 'echo.cloud76@gmail.com' &&
              isBoundedString(data.mobile, 5, 20) &&
              data.pin is string && data.pin.matches('^[0-9]{4}$') &&
-             data.role in ['WORKER', 'ADMIN'] &&
+             data.role == 'WORKER' &&
              data.status in ['ACTIVE', 'INACTIVE'] &&
              isBoundedString(data.joiningDate, 4, 32) &&
              data.totalSales is number && data.totalSales >= 0 &&
              data.firstLoginDone is bool &&
              (!('photoUrl' in data) || isBoundedString(data.photoUrl, 0, 1000)) &&
              (!('photoBase64' in data) || isBoundedString(data.photoBase64, 0, 120000)) &&
+             (!('deleteRequested' in data) || data.deleteRequested is bool) &&
+             (!('deleteRequestReason' in data) || isBoundedString(data.deleteRequestReason, 0, 240)) &&
+             (!('deleteRequestedBy' in data) || isBoundedString(data.deleteRequestedBy, 0, 120)) &&
              isValidServerTimestamp(data.createdAt) &&
              isValidServerTimestamp(data.updatedAt);
     }
@@ -194,21 +256,29 @@ service cloud.firestore {
 
     // --- COLLECTIONS ---
 
-    // 1. Global Remote Kill-Switch (Super Admin only for writes)
+    // 1. Global Remote Kill-Switch & App Release Metadata (Super Admin only for writes)
     match /app_config/{configId} {
       allow get: if isSignedIn() && isValidId(configId);
       allow create: if isSuperAdmin() &&
                        isValidId(configId) &&
                        incoming().keys().hasAll(['maintenanceMode', 'maintenanceMessage', 'backupEnabled', 'updatedBy', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['maintenanceMode', 'maintenanceMessage', 'backupEnabled', 'lastBackupDate', 'updatedBy', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'maintenanceMode', 'maintenanceMessage', 'backupEnabled', 'lastBackupDate',
+                         'latestVersionCode', 'latestVersionName', 'minimumVersionCode',
+                         'releaseNotes', 'releaseUrl', 'githubRepo', 'updatedBy', 'updatedAt'
+                       ]) &&
                        isValidAppConfig(incoming());
       allow update: if isSuperAdmin() &&
                        isValidId(configId) &&
                        isValidAppConfig(incoming()) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['maintenanceMode', 'maintenanceMessage', 'backupEnabled', 'lastBackupDate', 'updatedBy', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'maintenanceMode', 'maintenanceMessage', 'backupEnabled', 'lastBackupDate',
+                         'latestVersionCode', 'latestVersionName', 'minimumVersionCode',
+                         'releaseNotes', 'releaseUrl', 'githubRepo', 'updatedBy', 'updatedAt'
+                       ]);
     }
 
-    // 2. Authorized Admins Directory (Managed exclusively by the single Super Admin)
+    // 2. Authorized Admins Directory + Licenses (Managed exclusively by the single Super Admin)
     match /admins/{adminId} {
       allow get: if isSignedIn() && isValidId(adminId) && (
         isSuperAdmin() ||
@@ -223,8 +293,8 @@ service cloud.firestore {
       allow create: if isSuperAdmin() &&
                        isValidId(adminId) &&
                        incoming().ownerId == request.auth.uid &&
-                       incoming().keys().hasAll(['ownerId', 'adminUid', 'name', 'email', 'businessName', 'mobile', 'role', 'status', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['ownerId', 'adminUid', 'name', 'email', 'businessName', 'mobile', 'role', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasAll(['ownerId', 'adminUid', 'name', 'email', 'businessName', 'mobile', 'role', 'status', 'licenseKey', 'licensePlan', 'licenseStatus', 'licenseStartedAtMillis', 'licenseExpiresAtMillis', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerId', 'adminUid', 'name', 'email', 'businessName', 'mobile', 'role', 'status', 'licenseKey', 'licensePlan', 'licenseStatus', 'licenseStartedAtMillis', 'licenseExpiresAtMillis', 'licenseNotes', 'createdAt', 'updatedAt']) &&
                        isValidAdminAccount(incoming());
       allow update: if isSignedIn() &&
                        isValidId(adminId) &&
@@ -232,21 +302,20 @@ service cloud.firestore {
                        incoming().role == existing().role &&
                        incoming().createdAt == existing().createdAt &&
                        isValidAdminAccount(incoming()) && (
-                         // Tier 1: Single Super Admin manages all admins
+                         // Tier 1: Single Super Admin manages all admins & licenses
                          (isSuperAdmin() &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'name', 'email', 'businessName', 'mobile', 'status', 'updatedAt'])) ||
-                         // Tier 2: Verified active invited Admin claiming their own UID on sign-in
+                          incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'name', 'email', 'businessName', 'mobile', 'status', 'licenseKey', 'licensePlan', 'licenseStatus', 'licenseStartedAtMillis', 'licenseExpiresAtMillis', 'licenseNotes', 'updatedAt'])) ||
+                         // Tier 2: Verified active & licensed invited Admin claiming their own UID on sign-in
                          (hasVerifiedEmail() &&
-                          existing().email == callerEmail() &&
-                          existing().status == 'ACTIVE' &&
+                          isAdminDocActiveAndLicensed(existing()) &&
                           (existing().adminUid == '' || existing().adminUid == request.auth.uid) &&
                           incoming().adminUid == request.auth.uid &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'updatedAt']))
                        );
-      allow delete: if false; // Deactivate via status = 'INACTIVE'
+      allow delete: if isSuperAdmin() && isValidId(adminId);
     }
 
-    // 3. Verified Admin Session Bindings (Zero-trust UID -> AdminAccount verification)
+    // 3. Verified Admin Session Bindings (Zero-trust UID -> Active Licensed AdminAccount verification)
     match /admin_sessions/{uid} {
       allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isSuperAdmin());
       allow create: if hasVerifiedEmail() &&
@@ -258,8 +327,7 @@ service cloud.firestore {
                        incoming().keys().hasOnly(['uid', 'adminDocId', 'email', 'createdAt', 'updatedAt']) &&
                        isValidAdminSession(incoming()) &&
                        exists(/databases/$(database)/documents/admins/$(incoming().adminDocId)) &&
-                       get(/databases/$(database)/documents/admins/$(incoming().adminDocId)).data.email == callerEmail() &&
-                       get(/databases/$(database)/documents/admins/$(incoming().adminDocId)).data.status == 'ACTIVE';
+                       isAdminDocActiveAndLicensed(get(/databases/$(database)/documents/admins/$(incoming().adminDocId)).data);
       allow update: if hasVerifiedEmail() &&
                        isValidId(uid) &&
                        request.auth.uid == uid &&
@@ -268,8 +336,7 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        isValidAdminSession(incoming()) &&
                        exists(/databases/$(database)/documents/admins/$(incoming().adminDocId)) &&
-                       get(/databases/$(database)/documents/admins/$(incoming().adminDocId)).data.email == callerEmail() &&
-                       get(/databases/$(database)/documents/admins/$(incoming().adminDocId)).data.status == 'ACTIVE' &&
+                       isAdminDocActiveAndLicensed(get(/databases/$(database)/documents/admins/$(incoming().adminDocId)).data) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['adminDocId', 'email', 'updatedAt']);
     }
 
@@ -297,7 +364,7 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'businessName', 'workerEmails', 'maintenanceMode', 'maintenanceMessage', 'lastBackupAt', 'updatedAt']);
     }
 
-    // 5. Shops
+    // 5. Shops (Admin & Super Admin can create, modify, activate/deactivate, request delete, and delete)
     match /shops/{shopId} {
       allow get: if isSignedIn() && isValidId(shopId) && (
         existing().ownerId == request.auth.uid ||
@@ -313,21 +380,23 @@ service cloud.firestore {
       );
       allow create: if isAdmin() &&
                        isValidId(shopId) &&
-                       incoming().ownerId == request.auth.uid &&
+                       ((incoming().ownerId == request.auth.uid) || isSuperAdmin()) &&
                        incoming().keys().hasAll(['ownerId', 'shopName', 'address', 'status', 'memberUids', 'memberEmails', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['ownerId', 'shopName', 'address', 'phone', 'status', 'memberUids', 'memberEmails', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerId', 'shopName', 'address', 'phone', 'status', 'memberUids', 'memberEmails', 'deleteRequested', 'deleteRequestReason', 'deleteRequestedBy', 'createdAt', 'updatedAt']) &&
                        isValidShop(incoming());
       allow update: if isSignedIn() &&
                        isValidId(shopId) &&
                        incoming().ownerId == existing().ownerId &&
                        incoming().createdAt == existing().createdAt &&
-                       isValidShop(incoming()) && (
-                         ((existing().ownerId == request.auth.uid && isAdmin()) || isSuperAdmin()) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'address', 'phone', 'status', 'memberUids', 'memberEmails', 'updatedAt'])
-                       );
+                       isValidShop(incoming()) &&
+                       isOwnerOrSuperAdmin(existing().ownerId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'address', 'phone', 'status', 'memberUids', 'memberEmails', 'deleteRequested', 'deleteRequestReason', 'deleteRequestedBy', 'updatedAt']);
+      allow delete: if isSignedIn() &&
+                       isValidId(shopId) &&
+                       isOwnerOrSuperAdmin(existing().ownerId);
     }
 
-    // 6. Workers
+    // 6. Workers (Admin & Super Admin can create, modify, activate/deactivate, request delete, and delete)
     match /workers/{workerId} {
       allow get: if isSignedIn() && isValidId(workerId) && (
         existing().ownerId == request.auth.uid ||
@@ -341,27 +410,26 @@ service cloud.firestore {
         existing().workerUid == request.auth.uid ||
         (hasVerifiedEmail() && existing().email == callerEmail())
       );
-      allow create: if isAdmin() &&
-                       isValidId(workerId) &&
-                       incoming().ownerId == request.auth.uid &&
+      allow create: if isValidId(workerId) &&
+                       isOwnerOrSuperAdmin(incoming().ownerId) &&
                        incoming().role == 'WORKER' &&
                        incoming().keys().hasAll(['ownerId', 'shopId', 'shopName', 'workerUid', 'employeeId', 'name', 'email', 'mobile', 'pin', 'role', 'status', 'joiningDate', 'totalSales', 'firstLoginDone', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['ownerId', 'shopId', 'shopName', 'workerUid', 'employeeId', 'name', 'email', 'mobile', 'pin', 'role', 'status', 'joiningDate', 'totalSales', 'firstLoginDone', 'photoUrl', 'photoBase64', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerId', 'shopId', 'shopName', 'workerUid', 'employeeId', 'name', 'email', 'mobile', 'pin', 'role', 'status', 'joiningDate', 'totalSales', 'firstLoginDone', 'photoUrl', 'photoBase64', 'deleteRequested', 'deleteRequestReason', 'deleteRequestedBy', 'createdAt', 'updatedAt']) &&
                        isValidWorker(incoming()) &&
                        exists(/databases/$(database)/documents/shops/$(incoming().shopId)) &&
-                       get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.ownerId == request.auth.uid;
+                       get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.ownerId == incoming().ownerId;
       allow update: if isSignedIn() &&
                        isValidId(workerId) &&
                        incoming().ownerId == existing().ownerId &&
-                       incoming().employeeId == existing().employeeId &&
                        incoming().role == existing().role &&
                        incoming().createdAt == existing().createdAt &&
                        isValidWorker(incoming()) && (
-                         // Tier 1: Workspace Owner (Active Admin) or Super Admin
-                         (((existing().ownerId == request.auth.uid && isAdmin()) || isSuperAdmin()) &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['shopId', 'shopName', 'workerUid', 'name', 'email', 'mobile', 'pin', 'status', 'joiningDate', 'totalSales', 'firstLoginDone', 'photoUrl', 'photoBase64', 'updatedAt'])) ||
+                         // Tier 1: Workspace Owner (Active Licensed Admin) or Super Admin
+                         (isOwnerOrSuperAdmin(existing().ownerId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['shopId', 'shopName', 'workerUid', 'employeeId', 'name', 'email', 'mobile', 'pin', 'status', 'joiningDate', 'totalSales', 'firstLoginDone', 'photoUrl', 'photoBase64', 'deleteRequested', 'deleteRequestReason', 'deleteRequestedBy', 'updatedAt'])) ||
                          // Tier 2a: Worker claiming UID, completing first-login photo, or changing PIN
                          (((existing().workerUid == request.auth.uid) || (hasVerifiedEmail() && existing().email == callerEmail() && (existing().workerUid == '' || existing().workerUid == request.auth.uid))) &&
+                          incoming().employeeId == existing().employeeId &&
                           incoming().workerUid == request.auth.uid &&
                           incoming().shopId == existing().shopId &&
                           incoming().status == existing().status &&
@@ -369,13 +437,17 @@ service cloud.firestore {
                           incoming().diff(existing()).affectedKeys().hasOnly(['workerUid', 'firstLoginDone', 'photoUrl', 'photoBase64', 'pin', 'updatedAt'])) ||
                          // Tier 2b: Worker incrementing totalSales on sale creation
                          (((existing().workerUid == request.auth.uid) || (hasVerifiedEmail() && existing().email == callerEmail())) &&
+                          incoming().employeeId == existing().employeeId &&
                           existing().status == 'ACTIVE' &&
                           incoming().totalSales >= existing().totalSales &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['totalSales', 'updatedAt']))
                        );
+      allow delete: if isSignedIn() &&
+                       isValidId(workerId) &&
+                       isOwnerOrSuperAdmin(existing().ownerId);
     }
 
-    // 7. Service / Product Master (Soft-delete only)
+    // 7. Service / Product Master (Soft-delete only for active; archived purgeable on Data Reset)
     match /catalog_items/{itemId} {
       allow get: if isSignedIn() && isValidId(itemId) && (
         existing().ownerId == request.auth.uid ||
@@ -387,20 +459,22 @@ service cloud.firestore {
         existing().ownerId == request.auth.uid ||
         (hasVerifiedEmail() && callerEmail() in existing().memberEmails)
       );
-      allow create: if isAdmin() &&
-                       isValidId(itemId) &&
-                       incoming().ownerId == request.auth.uid &&
+      allow create: if isValidId(itemId) &&
+                       isOwnerOrSuperAdmin(incoming().ownerId) &&
                        incoming().keys().hasAll(['ownerId', 'category', 'name', 'price', 'active', 'memberEmails', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['ownerId', 'category', 'name', 'description', 'price', 'active', 'memberEmails', 'createdAt', 'updatedAt']) &&
                        isValidCatalogItem(incoming());
       allow update: if isSignedIn() &&
                        isValidId(itemId) &&
-                       ((existing().ownerId == request.auth.uid && isAdmin()) || isSuperAdmin()) &&
+                       isOwnerOrSuperAdmin(existing().ownerId) &&
                        incoming().ownerId == existing().ownerId &&
                        incoming().createdAt == existing().createdAt &&
                        isValidCatalogItem(incoming()) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['category', 'name', 'description', 'price', 'active', 'memberEmails', 'updatedAt']);
-      allow delete: if false; // Soft-deletes only
+      allow delete: if isSignedIn() &&
+                       isValidId(itemId) &&
+                       existing().active == false &&
+                       isOwnerOrSuperAdmin(existing().ownerId);
     }
 
     // 8. Sales Billing Ledger
@@ -422,22 +496,18 @@ service cloud.firestore {
                        incoming().keys().hasAll(['ownerId', 'shopId', 'shopName', 'workerId', 'workerUid', 'workerName', 'billNumber', 'itemName', 'category', 'quantity', 'unitPrice', 'discount', 'amount', 'paymentMode', 'date', 'month', 'shopMemberEmails', 'createdAt']) &&
                        incoming().keys().hasOnly(['ownerId', 'shopId', 'shopName', 'workerId', 'workerUid', 'workerName', 'billNumber', 'itemName', 'category', 'quantity', 'unitPrice', 'discount', 'amount', 'paymentMode', 'date', 'month', 'notes', 'shopMemberEmails', 'createdAt']) &&
                        isValidSale(incoming()) &&
-                       exists(/databases/$(database)/documents/shops/$(incoming().shopId)) &&
-                       incoming().ownerId == get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.ownerId &&
-                       (
-                         (get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.ownerId == request.auth.uid && isAdmin()) ||
-                         (request.auth.uid in get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.memberUids) ||
-                         (hasVerifiedEmail() && callerEmail() in get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.memberEmails)
-                       ) &&
-                       (incoming().workerUid == request.auth.uid || (incoming().ownerId == request.auth.uid && isAdmin()));
+                       canCreateSaleForShopAndWorker(incoming());
       allow update: if isSignedIn() &&
                        isValidId(saleId) &&
-                       ((existing().ownerId == request.auth.uid && isAdmin()) || isSuperAdmin()) &&
+                       isOwnerOrSuperAdmin(existing().ownerId) &&
                        incoming().ownerId == existing().ownerId &&
                        incoming().shopId == existing().shopId &&
                        incoming().createdAt == existing().createdAt &&
                        isValidSale(incoming()) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'shopMemberEmails']);
+      allow delete: if isSignedIn() &&
+                       isValidId(saleId) &&
+                       isOwnerOrSuperAdmin(existing().ownerId);
     }
 
     // 9. Audit Logs
@@ -452,7 +522,15 @@ service cloud.firestore {
                        incoming().actorUid == request.auth.uid &&
                        incoming().keys().hasAll(['ownerId', 'actorUid', 'actorName', 'actorRole', 'action', 'targetType', 'targetId', 'details', 'createdAt']) &&
                        incoming().keys().hasOnly(['ownerId', 'actorUid', 'actorName', 'actorRole', 'action', 'targetType', 'targetId', 'details', 'createdAt']) &&
-                       isValidAuditLog(incoming());
+                       isValidAuditLog(incoming()) &&
+                       (
+                         (incoming().actorRole == 'SUPER_ADMIN' && isSuperAdmin()) ||
+                         (incoming().actorRole == 'ADMIN' && isInvitedActiveAdmin() && incoming().ownerId == request.auth.uid) ||
+                         (incoming().actorRole == 'WORKER' && hasVerifiedEmail())
+                       );
+      allow delete: if isSignedIn() &&
+                       isValidId(logId) &&
+                       isOwnerOrSuperAdmin(existing().ownerId);
     }
   }
 }

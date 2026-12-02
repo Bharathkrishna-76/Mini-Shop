@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -55,11 +57,13 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.FragmentActivity
 import com.example.R
 import com.example.theme.LocalBillPulseColors
 import com.example.ui.components.GlassCard
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LoginScreen(
     termsAccepted: Boolean,
@@ -145,13 +149,15 @@ fun LoginScreen(
                     ) {
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Filled.Storefront,
-                                    contentDescription = null,
-                                    tint = customColors.success,
-                                    modifier = Modifier.size(22.dp)
+                                Image(
+                                    painter = painterResource(id = R.drawable.billpulse_logo_fg),
+                                    contentDescription = stringResource(R.string.app_name),
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
                                 )
-                                Spacer(Modifier.width(8.dp))
+                                Spacer(Modifier.width(10.dp))
                                 Text(
                                     text = stringResource(R.string.app_name),
                                     style = MaterialTheme.typography.headlineMedium,
@@ -221,14 +227,13 @@ fun LoginScreen(
                                     .testTag("login_error_banner")
                             ) {
                                 Column(modifier = Modifier.padding(14.dp)) {
-                                    Row(
+                                    FlowRow(
                                         modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.weight(1f)
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Filled.Block,
@@ -243,7 +248,6 @@ fun LoginScreen(
                                                 color = MaterialTheme.colorScheme.error
                                             )
                                         }
-                                        Spacer(Modifier.width(6.dp))
                                         TextButton(onClick = onClearError) {
                                             Text("Dismiss")
                                         }
@@ -292,7 +296,8 @@ fun LoginScreen(
                                 Spacer(Modifier.width(10.dp))
                                 Text(
                                     text = stringResource(R.string.sign_in_with_google),
-                                    style = MaterialTheme.typography.labelLarge
+                                    style = MaterialTheme.typography.labelLarge,
+                                    textAlign = TextAlign.Center
                                 )
                             }
                         }
@@ -310,6 +315,15 @@ fun TermsAndConditionsDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 520.dp)
+            .safeDrawingPadding()
+            .padding(horizontal = 24.dp, vertical = 16.dp),
         icon = {
             Icon(
                 imageVector = Icons.Filled.Lock,

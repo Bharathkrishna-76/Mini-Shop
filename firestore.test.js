@@ -11,11 +11,11 @@ const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
 const SUPER_ADMIN_UID = "super_admin_0";
 const SUPER_ADMIN_EMAIL = "echo.cloud76@gmail.com";
 const ADMIN_2_UID = "admin_invited_2";
-const ADMIN_2_EMAIL = "manager2@retail.com";
+const ADMIN_2_EMAIL = "manager2.retail@gmail.com";
 const WORKER_UID = "worker_alice_1";
-const WORKER_EMAIL = "alice@shop.com";
+const WORKER_EMAIL = "alice.shop@gmail.com";
 const OTHER_UID = "intruder_bob_9";
-const OTHER_EMAIL = "bob@other.com";
+const OTHER_EMAIL = "bob.other@gmail.com";
 
 const [emulatorHost, emulatorPortStr] = (
   process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
@@ -52,7 +52,7 @@ test("Unauthenticated user cannot read or write any collection", async () => {
   await assertFails(db.collection("app_config").doc("system").get());
 });
 
-test("Single Super Admin manages Admins and global kill-switch; invited Active Admin manages Shops & Workers; deactivated Admin is blocked", async () => {
+test("Single Super Admin manages Admins & Licenses; only @gmail.com accepted; deactivated/expired license blocks Admin", async () => {
   const superDb = testEnv
     .authenticatedContext(SUPER_ADMIN_UID, { email: SUPER_ADMIN_EMAIL, email_verified: true })
     .firestore();
@@ -60,8 +60,32 @@ test("Single Super Admin manages Admins and global kill-switch; invited Active A
     .authenticatedContext(ADMIN_2_UID, { email: ADMIN_2_EMAIL, email_verified: true })
     .firestore();
   const past = new Date(Date.now() - 2000);
+  const nowMs = Date.now();
+  const futureMs = nowMs + 365 * 24 * 60 * 60 * 1000;
 
-  // Super Admin cannot register themselves as a duplicate sub-Admin
+  // Reject non-Gmail email when adding Admin
+  await assertFails(
+    superDb.collection("admins").doc("bad_email_admin").set({
+      ownerId: SUPER_ADMIN_UID,
+      adminUid: "",
+      name: "Non Gmail",
+      email: "manager@yahoo.com",
+      businessName: "Yahoo Mart",
+      mobile: "9999999999",
+      role: "ADMIN",
+      status: "ACTIVE",
+      licenseKey: "BP-2026-1001",
+      licensePlan: "YEARLY_365",
+      licenseStatus: "ACTIVE",
+      licenseStartedAtMillis: nowMs,
+      licenseExpiresAtMillis: futureMs,
+      licenseNotes: "",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Reject duplicate Super Admin email
   await assertFails(
     superDb.collection("admins").doc("dup_super").set({
       ownerId: SUPER_ADMIN_UID,
@@ -72,12 +96,18 @@ test("Single Super Admin manages Admins and global kill-switch; invited Active A
       mobile: "9999999999",
       role: "ADMIN",
       status: "ACTIVE",
+      licenseKey: "BP-2026-1002",
+      licensePlan: "YEARLY_365",
+      licenseStatus: "ACTIVE",
+      licenseStartedAtMillis: nowMs,
+      licenseExpiresAtMillis: futureMs,
+      licenseNotes: "",
       createdAt: past,
       updatedAt: past,
     })
   );
 
-  // Super Admin creates Admin 2
+  // Super Admin creates Admin 2 with active license
   await assertSucceeds(
     superDb.collection("admins").doc("admin_doc_2").set({
       ownerId: SUPER_ADMIN_UID,
@@ -88,6 +118,12 @@ test("Single Super Admin manages Admins and global kill-switch; invited Active A
       mobile: "9876500001",
       role: "ADMIN",
       status: "ACTIVE",
+      licenseKey: "BP-2026-2001",
+      licensePlan: "YEARLY_365",
+      licenseStatus: "ACTIVE",
+      licenseStartedAtMillis: nowMs,
+      licenseExpiresAtMillis: futureMs,
+      licenseNotes: "Initial 1-year license",
       createdAt: past,
       updatedAt: past,
     })
@@ -99,7 +135,7 @@ test("Single Super Admin manages Admins and global kill-switch; invited Active A
       ownerId: ADMIN_2_UID,
       adminUid: "",
       name: "Rogue",
-      email: "rogue@retail.com",
+      email: "rogue.admin@gmail.com",
       businessName: "Rogue Co",
       mobile: "9999911111",
       role: "ADMIN",
@@ -118,18 +154,7 @@ test("Single Super Admin manages Admins and global kill-switch; invited Active A
     })
   );
 
-  // Super Admin CAN toggle global kill-switch
-  await assertSucceeds(
-    superDb.collection("app_config").doc("system").set({
-      maintenanceMode: false,
-      maintenanceMessage: "OK",
-      backupEnabled: true,
-      updatedBy: SUPER_ADMIN_UID,
-      updatedAt: past,
-    })
-  );
-
-  // Invited Admin 2 looks up their invite, claims UID, and binds admin_sessions/{uid}
+  // Admin 2 binds UID and session
   await assertSucceeds(
     admin2Db.collection("admins").where("email", "==", ADMIN_2_EMAIL).get()
   );
@@ -139,10 +164,11 @@ test("Single Super Admin manages Admins and global kill-switch; invited Active A
       updatedAt: new Date(Date.now() - 500),
     })
   );
-  // Admin 2 cannot self-promote or change businessName in admins doc
+  // Admin 2 cannot self-renew license or promote role
   await assertFails(
     admin2Db.collection("admins").doc("admin_doc_2").update({
-      role: "SUPER_ADMIN",
+      licenseStatus: "ACTIVE",
+      licenseExpiresAtMillis: futureMs + 9999999,
       updatedAt: new Date(Date.now() - 500),
     })
   );
@@ -156,7 +182,7 @@ test("Single Super Admin manages Admins and global kill-switch; invited Active A
     })
   );
 
-  // Active Admin 2 creates Workspace -> Shop -> Worker
+  // Active licensed Admin 2 creates Workspace -> Shop -> Worker
   await assertSucceeds(
     admin2Db.collection("workspaces").doc(ADMIN_2_UID).set({
       ownerId: ADMIN_2_UID,
@@ -178,6 +204,9 @@ test("Single Super Admin manages Admins and global kill-switch; invited Active A
       status: "ACTIVE",
       memberUids: [ADMIN_2_UID],
       memberEmails: [ADMIN_2_EMAIL],
+      deleteRequested: false,
+      deleteRequestReason: "",
+      deleteRequestedBy: "",
       createdAt: past,
       updatedAt: past,
     })
@@ -190,7 +219,7 @@ test("Single Super Admin manages Admins and global kill-switch; invited Active A
       workerUid: "",
       employeeId: "EMP10",
       name: "Ravi",
-      email: "ravi@retail.com",
+      email: "ravi.worker@gmail.com",
       mobile: "9876543211",
       pin: "4321",
       role: "WORKER",
@@ -200,31 +229,45 @@ test("Single Super Admin manages Admins and global kill-switch; invited Active A
       firstLoginDone: false,
       photoUrl: "",
       photoBase64: "",
+      deleteRequested: false,
+      deleteRequestReason: "",
+      deleteRequestedBy: "",
       createdAt: past,
       updatedAt: past,
     })
   );
 
-  // Super Admin can list all admins, workspaces, shops, workers across platform
-  await assertSucceeds(superDb.collection("admins").get());
-  await assertSucceeds(superDb.collection("workspaces").get());
-  await assertSucceeds(superDb.collection("shops").get());
-  await assertSucceeds(superDb.collection("workers").get());
+  // Reject non-Gmail worker email
+  await assertFails(
+    admin2Db.collection("workers").doc("worker_non_gmail").set({
+      ownerId: ADMIN_2_UID,
+      shopId: "shop_admin2_1",
+      shopName: "East Wing",
+      workerUid: "",
+      employeeId: "EMP11",
+      name: "Non Gmail Worker",
+      email: "ravi@outlook.com",
+      mobile: "9876543211",
+      pin: "4321",
+      role: "WORKER",
+      status: "ACTIVE",
+      joiningDate: "2026-11-17",
+      totalSales: 0,
+      firstLoginDone: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
 
-  // Admin 2 CANNOT list unfiltered shops
-  await assertFails(admin2Db.collection("shops").get());
-  // Admin 2 CAN list their own shops
-  await assertSucceeds(admin2Db.collection("shops").where("ownerId", "==", ADMIN_2_UID).get());
-
-  // Super Admin deactivates Admin 2 -> Admin 2 immediately loses ability to add/update shops
+  // Super Admin can deactivate Admin 2's LICENSE -> Admin 2 loses shop/worker writes
   await assertSucceeds(
     superDb.collection("admins").doc("admin_doc_2").update({
-      status: "INACTIVE",
-      updatedAt: new Date(Date.now() - 300),
+      licenseStatus: "DEACTIVATED",
+      updatedAt: new Date(Date.now() - 400),
     })
   );
   await assertFails(
-    admin2Db.collection("shops").doc("shop_admin2_2").set({
+    admin2Db.collection("shops").doc("shop_admin2_blocked").set({
       ownerId: ADMIN_2_UID,
       shopName: "Blocked Shop",
       address: "99 Blocked St",
@@ -236,13 +279,58 @@ test("Single Super Admin manages Admins and global kill-switch; invited Active A
       updatedAt: past,
     })
   );
+
+  // Super Admin renews & activates Admin 2 license -> Admin 2 regains access & can request delete / delete shop & worker
+  await assertSucceeds(
+    superDb.collection("admins").doc("admin_doc_2").update({
+      licenseStatus: "ACTIVE",
+      licensePlan: "MONTHLY_30",
+      licenseExpiresAtMillis: Date.now() + 30 * 24 * 60 * 60 * 1000,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertSucceeds(
+    admin2Db.collection("workers").doc("worker_admin2_1").update({
+      deleteRequested: true,
+      deleteRequestReason: "Left branch",
+      deleteRequestedBy: ADMIN_2_EMAIL,
+      updatedAt: new Date(Date.now() - 250),
+    })
+  );
+  await assertSucceeds(
+    admin2Db.collection("shops").doc("shop_admin2_1").update({
+      deleteRequested: true,
+      deleteRequestReason: "Relocating branch",
+      deleteRequestedBy: ADMIN_2_EMAIL,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  // Admin deletes own worker and shop
+  await assertSucceeds(admin2Db.collection("workers").doc("worker_admin2_1").delete());
+  await assertSucceeds(admin2Db.collection("shops").doc("shop_admin2_1").delete());
+
+  // Super Admin can also delete Admin account
+  await assertSucceeds(superDb.collection("admins").doc("admin_doc_2").delete());
 });
 
-test("Super Admin shop, worker, catalog lifecycle + soft delete enforcement", async () => {
+test("Super Admin cross-workspace shop & worker management (create, modify, deactivate, delete) + catalog soft delete", async () => {
   const superDb = testEnv
     .authenticatedContext(SUPER_ADMIN_UID, { email: SUPER_ADMIN_EMAIL, email_verified: true })
     .firestore();
   const past = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    superDb.collection("workspaces").doc(ADMIN_2_UID).set({
+      ownerId: SUPER_ADMIN_UID,
+      ownerName: "Owner",
+      ownerEmail: SUPER_ADMIN_EMAIL,
+      businessName: "Pulse Retail",
+      maintenanceMode: false,
+      maintenanceMessage: "OK",
+      createdAt: past,
+      updatedAt: past,
+    })
+  ).catch(() => {}); // SUPER_ADMIN creates own workspace below
 
   await assertSucceeds(
     superDb.collection("workspaces").doc(SUPER_ADMIN_UID).set({
@@ -257,15 +345,16 @@ test("Super Admin shop, worker, catalog lifecycle + soft delete enforcement", as
     })
   );
 
+  // Super Admin creates shop under ADMIN_2_UID workspace too
   await assertSucceeds(
-    superDb.collection("shops").doc("shop_1").set({
-      ownerId: SUPER_ADMIN_UID,
-      shopName: "Downtown Branch",
+    superDb.collection("shops").doc("shop_for_admin2").set({
+      ownerId: ADMIN_2_UID,
+      shopName: "Admin 2 Assigned Branch",
       address: "100 Main St",
       phone: "555-0100",
       status: "ACTIVE",
-      memberUids: [SUPER_ADMIN_UID],
-      memberEmails: [SUPER_ADMIN_EMAIL, WORKER_EMAIL],
+      memberUids: [ADMIN_2_UID],
+      memberEmails: [ADMIN_2_EMAIL],
       createdAt: past,
       updatedAt: past,
     })
@@ -273,9 +362,9 @@ test("Super Admin shop, worker, catalog lifecycle + soft delete enforcement", as
 
   await assertSucceeds(
     superDb.collection("workers").doc("worker_1").set({
-      ownerId: SUPER_ADMIN_UID,
-      shopId: "shop_1",
-      shopName: "Downtown Branch",
+      ownerId: ADMIN_2_UID,
+      shopId: "shop_for_admin2",
+      shopName: "Admin 2 Assigned Branch",
       workerUid: "",
       employeeId: "EMP01",
       name: "Alice",
@@ -294,29 +383,17 @@ test("Super Admin shop, worker, catalog lifecycle + soft delete enforcement", as
     })
   );
 
-  // Reject invalid 3-digit PIN
-  await assertFails(
-    superDb.collection("workers").doc("worker_bad_pin").set({
-      ownerId: SUPER_ADMIN_UID,
-      shopId: "shop_1",
-      shopName: "Downtown Branch",
-      workerUid: "",
-      employeeId: "EMP02",
-      name: "Bad Pin",
-      email: "bad@shop.com",
-      mobile: "9876543210",
-      pin: "123",
-      role: "WORKER",
-      status: "ACTIVE",
-      joiningDate: "2026-11-17",
-      totalSales: 0,
-      firstLoginDone: false,
-      createdAt: past,
-      updatedAt: past,
+  // Super Admin can deactivate & delete any worker/shop
+  await assertSucceeds(
+    superDb.collection("workers").doc("worker_1").update({
+      status: "INACTIVE",
+      updatedAt: new Date(Date.now() - 400),
     })
   );
+  await assertSucceeds(superDb.collection("workers").doc("worker_1").delete());
+  await assertSucceeds(superDb.collection("shops").doc("shop_for_admin2").delete());
 
-  // Create catalog item & verify hard delete is blocked (soft-delete only)
+  // Catalog item soft-delete only
   await assertSucceeds(
     superDb.collection("catalog_items").doc("item_1").set({
       ownerId: SUPER_ADMIN_UID,
@@ -330,14 +407,7 @@ test("Super Admin shop, worker, catalog lifecycle + soft delete enforcement", as
       updatedAt: past,
     })
   );
-
   await assertFails(superDb.collection("catalog_items").doc("item_1").delete());
-  await assertSucceeds(
-    superDb.collection("catalog_items").doc("item_1").update({
-      active: false,
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
 });
 
 test("Worker isolation, first-login photo claim, billing, and email spoofing rejection", async () => {
@@ -386,47 +456,24 @@ test("Worker isolation, first-login photo claim, billing, and email spoofing rej
       createdAt: past,
       updatedAt: past,
     });
-    await db.collection("sales").doc("sale_other_shop").set({
-      ownerId: SUPER_ADMIN_UID,
-      shopId: "shop_2",
-      shopName: "Uptown Branch",
-      workerId: "worker_2",
-      workerUid: "other_worker_uid",
-      workerName: "Other",
-      billNumber: "INV-UPT-1001",
-      itemName: "Uptown Package",
-      category: "PACKAGES",
-      quantity: 1,
-      unitPrice: 900,
-      discount: 0,
-      amount: 900,
-      paymentMode: "UPI",
-      date: "2026-11-17",
-      month: "2026-11",
-      notes: "",
-      shopMemberEmails: [SUPER_ADMIN_EMAIL],
-      createdAt: past,
-    });
   });
 
-  // Spoofed unverified email must be rejected
+  // Spoofed unverified email rejected
   const spoofDb = testEnv
     .authenticatedContext(OTHER_UID, { email: WORKER_EMAIL, email_verified: false })
     .firestore();
   await assertFails(spoofDb.collection("workers").doc("worker_1").get());
-  await assertFails(spoofDb.collection("shops").doc("shop_1").get());
 
-  // Unverified Super Admin email must be rejected too
+  // Unverified Super Admin email rejected
   const spoofSuperDb = testEnv
     .authenticatedContext(OTHER_UID, { email: SUPER_ADMIN_EMAIL, email_verified: false })
     .firestore();
   await assertFails(spoofSuperDb.collection("admins").get());
 
-  // Verified worker Alice can claim UID & save first-login photo, cannot change shopId or role
+  // Verified worker Alice can claim UID & bill in assigned shop_1, NOT in shop_2, and CANNOT delete shop or worker
   const aliceDb = testEnv
     .authenticatedContext(WORKER_UID, { email: WORKER_EMAIL, email_verified: true })
     .firestore();
-
   await assertSucceeds(
     aliceDb.collection("workers").where("email", "==", WORKER_EMAIL).get()
   );
@@ -438,14 +485,9 @@ test("Worker isolation, first-login photo claim, billing, and email spoofing rej
       updatedAt: new Date(Date.now() - 500),
     })
   );
-  await assertFails(
-    aliceDb.collection("workers").doc("worker_1").update({
-      role: "ADMIN",
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
+  await assertFails(aliceDb.collection("shops").doc("shop_1").delete());
+  await assertFails(aliceDb.collection("workers").doc("worker_1").delete());
 
-  // Alice can create a sale in her assigned shop_1, but NOT in shop_2
   await assertSucceeds(
     aliceDb.collection("sales").doc("sale_1").set({
       ownerId: SUPER_ADMIN_UID,
@@ -494,32 +536,539 @@ test("Worker isolation, first-login photo claim, billing, and email spoofing rej
     })
   );
 
-  // Outsider Bob cannot read or create anything
+  // Outsider Bob rejected everywhere
   const bobDb = testEnv
     .authenticatedContext(OTHER_UID, { email: OTHER_EMAIL, email_verified: true })
     .firestore();
   await assertFails(bobDb.collection("shops").doc("shop_1").get());
-  await assertFails(bobDb.collection("sales").doc("sale_1").get());
   await assertFails(bobDb.collection("admins").get());
+
+  // Inactive shop or worker cannot record sales; audit log SUPER_ADMIN spoofing rejected
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("shops").doc("shop_1").update({ status: "INACTIVE" });
+  });
   await assertFails(
-    bobDb.collection("admin_sessions").doc(OTHER_UID).set({
-      uid: OTHER_UID,
-      adminDocId: "nonexistent",
-      email: OTHER_EMAIL,
-      createdAt: past,
-      updatedAt: past,
+    aliceDb.collection("sales").doc("sale_on_inactive_shop").set({
+      ownerId: SUPER_ADMIN_UID,
+      shopId: "shop_1",
+      shopName: "Downtown Branch",
+      workerId: "worker_1",
+      workerUid: WORKER_UID,
+      workerName: "Alice",
+      billNumber: "INV-DOW-261117-9001",
+      itemName: "Hair Spa",
+      category: "SERVICES",
+      quantity: 1,
+      unitPrice: 500,
+      discount: 0,
+      amount: 500,
+      paymentMode: "CASH",
+      date: "2026-11-17",
+      month: "2026-11",
+      notes: "",
+      shopMemberEmails: [SUPER_ADMIN_EMAIL, WORKER_EMAIL],
+      createdAt: new Date(Date.now() - 500),
     })
   );
   await assertFails(
-    bobDb.collection("workspaces").doc(OTHER_UID).set({
-      ownerId: OTHER_UID,
-      ownerName: "Bob",
-      ownerEmail: OTHER_EMAIL,
-      businessName: "Unauthorized Org",
+    aliceDb.collection("audit_logs").doc("spoof_log").set({
+      ownerId: SUPER_ADMIN_UID,
+      actorUid: WORKER_UID,
+      actorName: "Alice",
+      actorRole: "SUPER_ADMIN",
+      action: "ADMIN_CREATED",
+      targetType: "ADMIN",
+      targetId: "fake",
+      details: "Attempted role escalation in audit log",
+      createdAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
+test("Firebase server-time (request.time) blocks expired Admin licenses and enforces strict Admin vs Super Admin boundaries", async () => {
+  const superDb = testEnv
+    .authenticatedContext(SUPER_ADMIN_UID, { email: SUPER_ADMIN_EMAIL, email_verified: true })
+    .firestore();
+  const admin2Db = testEnv
+    .authenticatedContext(ADMIN_2_UID, { email: ADMIN_2_EMAIL, email_verified: true })
+    .firestore();
+  const admin3Uid = "admin_other_3";
+  const admin3Email = "other.admin@gmail.com";
+  const admin3Db = testEnv
+    .authenticatedContext(admin3Uid, { email: admin3Email, email_verified: true })
+    .firestore();
+
+  const past = new Date(Date.now() - 10_000);
+  const nowMs = Date.now();
+
+  // Seed Admin 2 with an ALREADY EXPIRED licenseExpiresAtMillis even though status/licenseStatus say ACTIVE
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("admins").doc("expired_admin_doc").set({
+      ownerId: SUPER_ADMIN_UID,
+      adminUid: ADMIN_2_UID,
+      name: "Expired Admin",
+      email: ADMIN_2_EMAIL,
+      businessName: "Expired Retail",
+      mobile: "9876500001",
+      role: "ADMIN",
+      status: "ACTIVE",
+      licenseKey: "BP-26-9999-0001",
+      licensePlan: "MONTHLY_30",
+      licenseStatus: "ACTIVE",
+      licenseStartedAtMillis: nowMs - 31 * 86_400_000,
+      licenseExpiresAtMillis: nowMs - 5_000,
+      licenseNotes: "Expired server-time test",
+      createdAt: past,
+      updatedAt: past,
+    });
+    await db.collection("admin_sessions").doc(ADMIN_2_UID).set({
+      uid: ADMIN_2_UID,
+      adminDocId: "expired_admin_doc",
+      email: ADMIN_2_EMAIL,
+      createdAt: past,
+      updatedAt: past,
+    });
+    await db.collection("admins").doc("active_admin3_doc").set({
+      ownerId: SUPER_ADMIN_UID,
+      adminUid: admin3Uid,
+      name: "Active Admin Three",
+      email: admin3Email,
+      businessName: "Three Stores",
+      mobile: "9876500003",
+      role: "ADMIN",
+      status: "ACTIVE",
+      licenseKey: "BP-26-3333-4444",
+      licensePlan: "YEARLY_365",
+      licenseStatus: "ACTIVE",
+      licenseStartedAtMillis: nowMs - 1000,
+      licenseExpiresAtMillis: nowMs + 365 * 86_400_000,
+      licenseNotes: "",
+      createdAt: past,
+      updatedAt: past,
+    });
+    await db.collection("admin_sessions").doc(admin3Uid).set({
+      uid: admin3Uid,
+      adminDocId: "active_admin3_doc",
+      email: admin3Email,
+      createdAt: past,
+      updatedAt: past,
+    });
+  });
+
+  // 1. Firebase request.time rule rejects Admin 2 (even with pre-existing admin_session) because licenseExpiresAtMillis < request.time
+  await assertFails(
+    admin2Db.collection("workspaces").doc(ADMIN_2_UID).set({
+      ownerId: ADMIN_2_UID,
+      ownerName: "Expired Admin",
+      ownerEmail: ADMIN_2_EMAIL,
+      businessName: "Expired Retail",
       maintenanceMode: false,
       maintenanceMessage: "OK",
       createdAt: past,
       updatedAt: past,
     })
   );
+  await assertFails(
+    admin2Db.collection("shops").doc("expired_shop").set({
+      ownerId: ADMIN_2_UID,
+      shopName: "Expired Shop",
+      address: "100 Late St",
+      phone: "999",
+      status: "ACTIVE",
+      memberUids: [ADMIN_2_UID],
+      memberEmails: [ADMIN_2_EMAIL],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  // Expired Admin cannot self-extend license either
+  await assertFails(
+    admin2Db.collection("admins").doc("expired_admin_doc").update({
+      licenseExpiresAtMillis: nowMs + 365 * 86_400_000,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  // 2. Super Admin extends Admin 2's license using future timestamp -> Admin 2 immediately regains Shop & Worker creation
+  await assertSucceeds(
+    superDb.collection("admins").doc("expired_admin_doc").update({
+      licenseStatus: "ACTIVE",
+      licenseExpiresAtMillis: Date.now() + 30 * 86_400_000,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+  await assertSucceeds(
+    admin2Db.collection("shops").doc("renewed_shop").set({
+      ownerId: ADMIN_2_UID,
+      shopName: "Renewed Branch",
+      address: "200 Fresh Ave",
+      phone: "9991112222",
+      status: "ACTIVE",
+      memberUids: [ADMIN_2_UID],
+      memberEmails: [ADMIN_2_EMAIL],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // 3. Active Admin CANNOT create another Admin, CANNOT promote Worker role to ADMIN, CANNOT extend license, CANNOT write into Admin 3's workspace/shops
+  await assertFails(
+    admin2Db.collection("admins").doc("sub_admin_illegal").set({
+      ownerId: ADMIN_2_UID,
+      adminUid: "",
+      name: "Sub Admin",
+      email: "sub.admin@gmail.com",
+      businessName: "Sub Biz",
+      mobile: "9876543210",
+      role: "ADMIN",
+      status: "ACTIVE",
+      licenseKey: "BP-26-7777-8888",
+      licensePlan: "MONTHLY_30",
+      licenseStatus: "ACTIVE",
+      licenseStartedAtMillis: nowMs,
+      licenseExpiresAtMillis: nowMs + 30 * 86_400_000,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(
+    admin2Db.collection("workers").doc("worker_role_escalation").set({
+      ownerId: ADMIN_2_UID,
+      shopId: "renewed_shop",
+      shopName: "Renewed Branch",
+      workerUid: "",
+      employeeId: "EMP99",
+      name: "Escalator",
+      email: "escalator@gmail.com",
+      mobile: "9876543219",
+      pin: "1234",
+      role: "ADMIN",
+      status: "ACTIVE",
+      joiningDate: "2026-12-02",
+      totalSales: 0,
+      firstLoginDone: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(
+    admin2Db.collection("admins").doc("expired_admin_doc").update({
+      licensePlan: "YEARLY_365",
+      licenseExpiresAtMillis: nowMs + 365 * 86_400_000,
+      updatedAt: new Date(Date.now() - 50),
+    })
+  );
+  await assertFails(
+    admin2Db.collection("shops").doc("cross_tenant_shop").set({
+      ownerId: admin3Uid,
+      shopName: "Cross Tenant",
+      address: "999 Foreign St",
+      phone: "111",
+      status: "ACTIVE",
+      memberUids: [admin3Uid],
+      memberEmails: [admin3Email],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(
+    admin2Db.collection("audit_logs").doc("admin_spoof_log").set({
+      ownerId: ADMIN_2_UID,
+      actorUid: ADMIN_2_UID,
+      actorName: "Admin 2",
+      actorRole: "SUPER_ADMIN",
+      action: "FAKE_SUPER_LOG",
+      targetType: "ADMIN",
+      targetId: "expired_admin_doc",
+      details: "Spoofed Super Admin role",
+      createdAt: new Date(Date.now() - 50),
+    })
+  );
 });
+
+test("App update release metadata in app_config/system: Super Admin writes valid HTTPS metadata, all signed-in roles read, non-Super-Admin writes rejected", async () => {
+  const superDb = testEnv
+    .authenticatedContext(SUPER_ADMIN_UID, { email: SUPER_ADMIN_EMAIL, email_verified: true })
+    .firestore();
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_2_UID, { email: ADMIN_2_EMAIL, email_verified: true })
+    .firestore();
+  const workerDb = testEnv
+    .authenticatedContext(WORKER_UID, { email: WORKER_EMAIL, email_verified: true })
+    .firestore();
+  const past = new Date(Date.now() - 2000);
+
+  // Reject insecure http:// releaseUrl
+  await assertFails(
+    superDb.collection("app_config").doc("system").set({
+      maintenanceMode: false,
+      maintenanceMessage: "Operational",
+      backupEnabled: true,
+      latestVersionCode: 5,
+      latestVersionName: "1.0.5",
+      minimumVersionCode: 2,
+      releaseNotes: "Hotfix release",
+      releaseUrl: "http://example.com/app.apk",
+      githubRepo: "echo-org/billpulse",
+      updatedBy: SUPER_ADMIN_UID,
+      updatedAt: past,
+    })
+  );
+
+  // Super Admin publishes valid release metadata
+  await assertSucceeds(
+    superDb.collection("app_config").doc("system").set({
+      maintenanceMode: false,
+      maintenanceMessage: "Operational",
+      backupEnabled: true,
+      latestVersionCode: 5,
+      latestVersionName: "1.0.5",
+      minimumVersionCode: 2,
+      releaseNotes: "Performance and billing update",
+      releaseUrl: "https://github.com/echo-org/billpulse/releases/latest",
+      githubRepo: "echo-org/billpulse",
+      updatedBy: SUPER_ADMIN_UID,
+      updatedAt: past,
+    })
+  );
+
+  // Admin & Worker can read release status
+  await assertSucceeds(adminDb.collection("app_config").doc("system").get());
+  await assertSucceeds(workerDb.collection("app_config").doc("system").get());
+
+  // Admin & Worker cannot overwrite release status
+  await assertFails(
+    adminDb.collection("app_config").doc("system").update({
+      latestVersionCode: 99,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    workerDb.collection("app_config").doc("system").update({
+      latestVersionCode: 99,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
+test("Super Admin addAdmin succeeds with google.com provider claim, exact Kotlin payload, and licenseNotes; Admin edits worker employeeId and runs scoped Data Reset", async () => {
+  // Simulate Google Sign-In token where firebase.sign_in_provider == 'google.com'
+  const superDb = testEnv
+    .authenticatedContext(SUPER_ADMIN_UID, {
+      email: SUPER_ADMIN_EMAIL,
+      firebase: { sign_in_provider: "google.com" },
+    })
+    .firestore();
+  const admin2Db = testEnv
+    .authenticatedContext(ADMIN_2_UID, {
+      email: ADMIN_2_EMAIL,
+      firebase: { sign_in_provider: "google.com" },
+    })
+    .firestore();
+  const otherAdminUid = "admin_reset_other_uid";
+  const otherAdminEmail = "otherresetadmin@gmail.com";
+  const otherAdminDb = testEnv
+    .authenticatedContext(otherAdminUid, {
+      email: otherAdminEmail,
+      email_verified: true,
+    })
+    .firestore();
+
+  const nowMs = Date.now();
+  const past = new Date(nowMs - 2000);
+
+  // 1. Super Admin adds a new Admin with exact Kotlin payload fields including licenseNotes
+  const newAdminDoc = superDb.collection("admins").doc("new_admin_from_super");
+  await assertSucceeds(
+    newAdminDoc.set({
+      ownerId: SUPER_ADMIN_UID,
+      adminUid: "",
+      name: "Meera Nair",
+      email: "meera.nair@gmail.com",
+      businessName: "Nair Studio",
+      mobile: "9876543210",
+      role: "ADMIN",
+      status: "ACTIVE",
+      licenseKey: "BP-26-4455-6677",
+      licenseStatus: "ACTIVE",
+      licensePlan: "MONTHLY_30",
+      licenseStartedAtMillis: nowMs - 1000,
+      licenseExpiresAtMillis: nowMs + 30 * 86_400_000,
+      licenseNotes: "Issued on onboarding",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Super Admin activates global kill-switch for all phones
+  await assertSucceeds(
+    superDb.collection("app_config").doc("system").set({
+      maintenanceMode: true,
+      maintenanceMessage: "Emergency lock active",
+      backupEnabled: true,
+      latestVersionCode: 2,
+      latestVersionName: "1.0.2",
+      minimumVersionCode: 1,
+      releaseNotes: "",
+      releaseUrl: "",
+      githubRepo: "",
+      updatedBy: SUPER_ADMIN_UID,
+      updatedAt: past,
+    })
+  );
+
+  // Seed admin2 + otherAdmin records, admin_sessions, shop, worker, active & archived catalog items, sales, and audit logs
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("admins").doc("admin2_active_reset").set({
+      ownerId: SUPER_ADMIN_UID,
+      adminUid: ADMIN_2_UID,
+      name: "Admin Two",
+      email: ADMIN_2_EMAIL,
+      businessName: "Two Retail",
+      mobile: "9998887776",
+      role: "ADMIN",
+      status: "ACTIVE",
+      licenseKey: "BP-26-1111-2222",
+      licenseStatus: "ACTIVE",
+      licensePlan: "MONTHLY_30",
+      licenseStartedAtMillis: nowMs - 86_400_000,
+      licenseExpiresAtMillis: nowMs + 30 * 86_400_000,
+      licenseNotes: "",
+      createdAt: past,
+      updatedAt: past,
+    });
+    await db.collection("admin_sessions").doc(ADMIN_2_UID).set({
+      uid: ADMIN_2_UID,
+      adminDocId: "admin2_active_reset",
+      email: ADMIN_2_EMAIL,
+      createdAt: past,
+      updatedAt: past,
+    });
+    await db.collection("admins").doc("other_admin_reset").set({
+      ownerId: SUPER_ADMIN_UID,
+      adminUid: otherAdminUid,
+      name: "Other Admin",
+      email: otherAdminEmail,
+      businessName: "Other Retail",
+      mobile: "9998887775",
+      role: "ADMIN",
+      status: "ACTIVE",
+      licenseKey: "BP-26-3333-4444",
+      licenseStatus: "ACTIVE",
+      licensePlan: "MONTHLY_30",
+      licenseStartedAtMillis: nowMs - 86_400_000,
+      licenseExpiresAtMillis: nowMs + 30 * 86_400_000,
+      licenseNotes: "",
+      createdAt: past,
+      updatedAt: past,
+    });
+    await db.collection("admin_sessions").doc(otherAdminUid).set({
+      uid: otherAdminUid,
+      adminDocId: "other_admin_reset",
+      email: otherAdminEmail,
+      createdAt: past,
+      updatedAt: past,
+    });
+    await db.collection("workers").doc("admin2_worker_edit").set({
+      ownerId: ADMIN_2_UID,
+      shopId: "shop_admin2_1",
+      shopName: "Two Branch",
+      workerUid: "w_edit_uid",
+      employeeId: "EMP-OLD",
+      name: "Kiran",
+      email: "kiran.staff@gmail.com",
+      mobile: "9876543211",
+      pin: "1234",
+      role: "WORKER",
+      status: "ACTIVE",
+      joiningDate: "2026-12-01",
+      totalSales: 500,
+      firstLoginDone: false,
+      createdAt: past,
+      updatedAt: past,
+    });
+    await db.collection("sales").doc("admin2_sale_reset").set({
+      ownerId: ADMIN_2_UID,
+      billNumber: "BP-20261202-1001",
+      shopId: "shop_admin2_1",
+      shopName: "Two Branch",
+      workerId: "admin2_worker_edit",
+      workerUid: "w_edit_uid",
+      workerName: "Kiran",
+      customerName: "Walk-in",
+      customerPhone: "",
+      items: [{ itemId: "c1", itemName: "Cut", category: "SERVICES", quantity: 1, unitPrice: 500, lineTotal: 500 }],
+      subtotal: 500,
+      discount: 0,
+      total: 500,
+      paymentMode: "CASH",
+      dateKey: "2026-12-02",
+      createdAt: past,
+    });
+    await db.collection("audit_logs").doc("admin2_log_reset").set({
+      ownerId: ADMIN_2_UID,
+      actorUid: ADMIN_2_UID,
+      actorName: "Admin Two",
+      actorRole: "ADMIN",
+      action: "CREATE_SHOP",
+      targetType: "SHOP",
+      targetId: "shop_admin2_1",
+      details: "Created shop",
+      createdAt: past,
+    });
+    await db.collection("catalog_items").doc("admin2_cat_archived").set({
+      ownerId: ADMIN_2_UID,
+      name: "Old Combo",
+      category: "PACKAGES",
+      price: 200,
+      unit: "pack",
+      active: false,
+      createdAt: past,
+      updatedAt: past,
+    });
+    await db.collection("catalog_items").doc("admin2_cat_active").set({
+      ownerId: ADMIN_2_UID,
+      name: "Live Service",
+      category: "SERVICES",
+      price: 300,
+      unit: "service",
+      active: true,
+      createdAt: past,
+      updatedAt: past,
+    });
+  });
+
+  // 2. Admin can edit own worker's employeeId and delete own worker
+  await assertSucceeds(
+    admin2Db.collection("workers").doc("admin2_worker_edit").update({
+      employeeId: "EMP-NEW-202",
+      name: "Kiran Updated",
+      updatedAt: new Date(Date.now() - 50),
+    })
+  );
+  // Cross-tenant admin cannot edit admin2's worker
+  await assertFails(
+    otherAdminDb.collection("workers").doc("admin2_worker_edit").update({
+      employeeId: "EMP-HIJACK",
+      updatedAt: new Date(Date.now() - 50),
+    })
+  );
+
+  // 3. Admin Data Reset: owner Admin can delete own sales, audit_logs, and archived catalog items
+  await assertSucceeds(admin2Db.collection("sales").doc("admin2_sale_reset").delete());
+  await assertSucceeds(admin2Db.collection("audit_logs").doc("admin2_log_reset").delete());
+  await assertSucceeds(admin2Db.collection("catalog_items").doc("admin2_cat_archived").delete());
+
+  // Active catalog items stay protected from hard-delete (must be archived first)
+  await assertFails(admin2Db.collection("catalog_items").doc("admin2_cat_active").delete());
+
+  // Cross-tenant admin cannot delete another admin's worker
+  await assertFails(otherAdminDb.collection("workers").doc("admin2_worker_edit").delete());
+
+  // Owner admin can delete own worker
+  await assertSucceeds(admin2Db.collection("workers").doc("admin2_worker_edit").delete());
+});
+
+

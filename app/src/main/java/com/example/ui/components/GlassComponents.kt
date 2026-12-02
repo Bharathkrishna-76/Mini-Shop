@@ -64,7 +64,9 @@ import java.util.Calendar
 import java.util.Locale
 
 object Formatters {
-    private val currencyFormat: NumberFormat = NumberFormat.getCurrencyInstance(Locale("en", "IN")).apply {
+    private val currencyFormat: NumberFormat = NumberFormat.getCurrencyInstance(
+        Locale.Builder().setLanguage("en").setRegion("IN").build()
+    ).apply {
         maximumFractionDigits = 2
         minimumFractionDigits = 0
     }
@@ -132,8 +134,14 @@ fun GradientHeader(
                 vertical = 12.dp
             )
     ) {
+        val fontScale = LocalDensity.current.fontScale
         val compact = maxWidth < 360.dp
         val horizontalPad = if (compact) 0.dp else 4.dp
+        val trailingMaxWidth = when {
+            maxWidth < 340.dp && fontScale >= 1.4f -> 108.dp
+            compact -> 124.dp
+            else -> 180.dp
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -190,7 +198,7 @@ fun GradientHeader(
             }
             if (trailingContent != null) {
                 Spacer(Modifier.width(10.dp))
-                Box(modifier = Modifier.widthIn(max = if (compact) 128.dp else 180.dp)) {
+                Box(modifier = Modifier.widthIn(max = trailingMaxWidth)) {
                     trailingContent()
                 }
             }
@@ -242,7 +250,7 @@ fun KpiMetricCard(
     val fontScale = LocalDensity.current.fontScale
     GlassCard(modifier = modifier) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val tight = maxWidth < 156.dp || fontScale >= 1.35f
+            val tight = maxWidth < 164.dp || fontScale >= 1.35f
             val cardPad = if (tight) 11.dp else 14.dp
             Column(modifier = Modifier.padding(cardPad)) {
                 FlowRow(
@@ -273,7 +281,7 @@ fun KpiMetricCard(
                                 text = subtitle,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = accentColor,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
@@ -321,7 +329,7 @@ fun StatusPill(
             style = MaterialTheme.typography.labelSmall,
             color = color,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }

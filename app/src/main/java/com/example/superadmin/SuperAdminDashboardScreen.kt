@@ -73,6 +73,9 @@ import com.example.ui.components.KpiMetricCard
 import com.example.ui.components.MiniSparklineChart
 import com.example.ui.components.StatusPill
 import com.example.ui.components.responsiveHorizontalPadding
+import com.example.update.AppUpdateChecker
+import com.example.update.AppUpdateReport
+import com.example.update.AppUpdateStatusBannerCard
 
 private data class SuperAdminModuleSpec(
     val label: String,
@@ -100,9 +103,16 @@ fun SuperAdminDashboardScreen(
     onNavigateAnalytics: () -> Unit,
     onNavigateReports: () -> Unit,
     onNavigateControl: () -> Unit,
-    onNavigateHistory: () -> Unit = {}
+    onNavigateHistory: () -> Unit = {},
+    updateReport: AppUpdateReport? = null,
+    isCheckingUpdate: Boolean = false,
+    onCheckUpdate: () -> Unit = {},
+    onOpenUpdateDetails: () -> Unit = {}
 ) {
     val customColors = LocalBillPulseColors.current
+    val effectiveUpdateReport = updateReport ?: remember(appConfig) {
+        AppUpdateChecker.evaluateAppUpdateStatus(appConfig = appConfig)
+    }
     val fontScale = LocalDensity.current.fontScale
     val today = remember { BillPulseRepository.todayString() }
     val month = remember { BillPulseRepository.monthString() }
@@ -125,9 +135,12 @@ fun SuperAdminDashboardScreen(
             .map { entry -> entry.value.sumOf { it.amount } }
     }
 
-    val activeAdminsCount = remember(admins) { admins.count { it.statusEnum() == AdminStatus.ACTIVE } }
+    val activeAdminsCount = remember(admins) { admins.count { it.isAccessAllowed() } }
     val activeShopsCount = remember(shops) { shops.count { it.status == "ACTIVE" } }
     val activeWorkersCount = remember(workers) { workers.count { it.status == "ACTIVE" } }
+    val deleteRequestCount = remember(shops, workers) {
+        shops.count { it.deleteRequested } + workers.count { it.deleteRequested }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         GradientHeader(
@@ -143,9 +156,10 @@ fun SuperAdminDashboardScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
         ) {
             val hPad = responsiveHorizontalPadding(maxWidth)
-            val stackKpis = maxWidth < 340.dp && fontScale >= 1.5f
-            val hubCols = if (maxWidth < 360.dp && fontScale >= 1.35f) 2 else 3
+            val stackKpis = maxWidth < 320.dp || (maxWidth < 400.dp && fontScale >= 1.5f) || (maxWidth < 460.dp && fontScale >= 1.85f)
+            val hubCols = if (maxWidth < 320.dp || (maxWidth < 380.dp && fontScale >= 1.35f) || (maxWidth < 440.dp && fontScale >= 1.65f)) 2 else 3
             val compactButtons = maxWidth < 350.dp || fontScale >= 1.4f
+            val compactAdminCard = maxWidth < 360.dp && fontScale >= 1.5f
 
             val modules = listOf(
                 SuperAdminModuleSpec("Admins", "$activeAdminsCount active", Icons.Filled.SupervisorAccount, MaterialTheme.colorScheme.primary, "super_quick_admins", onNavigateAdmins),
@@ -227,7 +241,7 @@ fun SuperAdminDashboardScreen(
                                         onClick = onNavigateAnalytics,
                                         shape = RoundedCornerShape(12.dp),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                        modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                                     ) {
                                         Text("Analytics", style = MaterialTheme.typography.labelMedium)
                                         Spacer(Modifier.width(4.dp))
@@ -246,7 +260,7 @@ fun SuperAdminDashboardScreen(
                                         onClick = onNavigateAnalytics,
                                         shape = RoundedCornerShape(12.dp),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                        modifier = Modifier.heightIn(min = 40.dp)
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Text("Analytics", style = MaterialTheme.typography.labelMedium)
                                         Spacer(Modifier.width(4.dp))
@@ -262,8 +276,8 @@ fun SuperAdminDashboardScreen(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         val kpiList = listOf(
-                            Triple("Authorized Admins", admins.size.toString(), Icons.Filled.SupervisorAccount) to (MaterialTheme.colorScheme.primary to "$activeAdminsCount active"),
-                            Triple("Workspaces", workspaces.size.coerceAtLeast(1).toString(), Icons.Filled.Business) to (MaterialTheme.colorScheme.secondary to "1 Super Admin"),
+                            Triple("Licensed Admins", admins.size.toString(), Icons.Filled.SupervisorAccount) to (MaterialTheme.colorScheme.primary to "$activeAdminsCount active"),
+                            Triple("Workspaces", workspaces.size.coerceAtLeast(1).toString(), Icons.Filled.Business) to (MaterialTheme.colorScheme.secondary to if (deleteRequestCount > 0) "$deleteRequestCount del req" else "1 Super Admin"),
                             Triple("Total Shops", shops.size.toString(), Icons.Filled.Storefront) to (customColors.success to "$activeShopsCount active"),
                             Triple("Total Workers", workers.size.toString(), Icons.Filled.Groups) to (MaterialTheme.colorScheme.tertiary to "$activeWorkersCount active")
                         )
@@ -332,17 +346,15 @@ fun SuperAdminDashboardScreen(
 
                 // 4. Admins Directory Preview
                 item {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = "Authorized Admins (${admins.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f)
+                            style = MaterialTheme.typography.titleMedium
                         )
-                        Spacer(Modifier.width(8.dp))
                         TextButton(
                             onClick = onNavigateAdmins,
                             modifier = Modifier.testTag("manage_all_admins_button")
@@ -374,37 +386,75 @@ fun SuperAdminDashboardScreen(
                             onClick = onNavigateAdmins,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = admin.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                            val licStatus = admin.effectiveLicenseStatus()
+                            if (compactAdminCard) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = admin.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        StatusPill(
+                                            text = if (admin.isAccessAllowed()) "Licensed" else licStatus.label,
+                                            color = if (admin.isAccessAllowed()) customColors.success else MaterialTheme.colorScheme.error
+                                        )
+                                    }
                                     Text(
                                         text = "${admin.businessName} • ${admin.email}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
+                                        maxLines = 3,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = if (resolvedUid.isBlank()) "Pending first Google Sign-In"
-                                        else "$adminShops shops • $adminWorkers workers",
+                                        text = if (resolvedUid.isBlank()) "Pending Sign-In • ${licStatus.label}"
+                                        else "$adminShops shops • $adminWorkers workers • ${licStatus.label}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                 }
-                                Spacer(Modifier.width(8.dp))
-                                StatusPill(
-                                    text = admin.statusEnum().label,
-                                    color = if (admin.statusEnum() == AdminStatus.ACTIVE) customColors.success else MaterialTheme.colorScheme.error
-                                )
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = admin.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${admin.businessName} • ${admin.email}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (resolvedUid.isBlank()) "Pending Sign-In • ${licStatus.label}"
+                                            else "$adminShops shops • $adminWorkers workers • ${licStatus.label}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    StatusPill(
+                                        text = if (admin.isAccessAllowed()) "Licensed" else licStatus.label,
+                                        color = if (admin.isAccessAllowed()) customColors.success else MaterialTheme.colorScheme.error
+                                    )
+                                }
                             }
                         }
                     }
@@ -413,21 +463,31 @@ fun SuperAdminDashboardScreen(
                 // 5. Recent Platform Sales Footer Link
                 if (sales.isNotEmpty()) {
                     item {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
                                 text = "Total Platform Bills: ${sales.size}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.CenterVertically)
                             )
                             TextButton(onClick = onNavigateHistory) {
                                 Text("Billing History")
                             }
                         }
                     }
+                }
+
+                item {
+                    AppUpdateStatusBannerCard(
+                        report = effectiveUpdateReport,
+                        isChecking = isCheckingUpdate,
+                        onCheckNow = onCheckUpdate,
+                        onOpenDetails = onOpenUpdateDetails
+                    )
                 }
 
                 item { Spacer(Modifier.height(8.dp)) }
@@ -506,7 +566,7 @@ private fun SuperModuleTile(
                 text = caption,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.firebase.AppConfig
 import com.example.firebase.BillPulseRepository
 import com.example.firebase.CatalogItem
 import com.example.firebase.PaymentMode
@@ -29,14 +30,29 @@ class WorkerWorkspaceViewModel(
     initialWorker: Worker
 ) : ViewModel() {
 
+    private val _workerDeleted = MutableStateFlow(false)
+    val workerDeleted: StateFlow<Boolean> = _workerDeleted.asStateFlow()
+
     val workerState: StateFlow<Worker> = repository.observeWorkerProfile(initialWorker.id)
-        .map { it ?: initialWorker }
+        .map { latest ->
+            if (latest == null) {
+                _workerDeleted.value = true
+                initialWorker
+            } else {
+                _workerDeleted.value = false
+                latest
+            }
+        }
         .catch { emit(initialWorker) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), initialWorker)
 
     val shopState: StateFlow<Shop?> = repository.observeWorkerShop(initialWorker.shopId, initialWorker.email)
         .catch { emit(null) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    val appConfig: StateFlow<AppConfig> = repository.observeAppConfig()
+        .catch { emit(AppConfig()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AppConfig())
 
     val catalogState: StateFlow<UiState<List<CatalogItem>>> = repository.observeWorkerCatalog()
         .map<List<CatalogItem>, UiState<List<CatalogItem>>> { UiState.Success(it) }

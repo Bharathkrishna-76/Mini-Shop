@@ -46,10 +46,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.admin.AdminDataResetCard
+import com.example.admin.DataResetParentalDialog
+import com.example.admin.DataResetSelection
 import com.example.auth.BiometricHelper
 import com.example.auth.TermsAndConditionsDialog
+import com.example.firebase.AppConfig
 import com.example.theme.AppPalette
 import com.example.theme.LocalBillPulseColors
 import com.example.theme.ThemeMode
@@ -58,6 +63,10 @@ import com.example.ui.components.GlassCard
 import com.example.ui.components.GradientHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.responsiveHorizontalPadding
+import com.example.update.AppUpdateChecker
+import com.example.update.AppUpdateReport
+import com.example.update.AppUpdateSettingsSection
+import com.example.update.SuperAdminReleaseConfigDialog
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -67,12 +76,25 @@ fun SettingsScreen(
     onSelectThemeMode: (ThemeMode) -> Unit,
     onToggleBiometric: (Boolean) -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
-    onAcceptTerms: () -> Unit
+    onAcceptTerms: () -> Unit,
+    appConfig: AppConfig = AppConfig(),
+    updateReport: AppUpdateReport? = null,
+    isCheckingUpdate: Boolean = false,
+    onCheckUpdate: (() -> Unit)? = null,
+    isSuperAdmin: Boolean = false,
+    onPublishReleaseInfo: ((Int, String, Int, String, String, String) -> Unit)? = null,
+    onResetWorkspaceData: ((DataResetSelection) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val customColors = LocalBillPulseColors.current
     val biometricSupported = remember { BiometricHelper.isBiometricAvailable(context) }
     var showTerms by remember { mutableStateOf(false) }
+    var showReleaseEditor by remember { mutableStateOf(false) }
+    var showDataResetDialog by remember { mutableStateOf(false) }
+
+    val effectiveUpdateReport = updateReport ?: remember(appConfig) {
+        AppUpdateChecker.evaluateAppUpdateStatus(appConfig = appConfig)
+    }
 
     val notificationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -87,6 +109,21 @@ fun SettingsScreen(
                 showTerms = false
             },
             onDismiss = { showTerms = false }
+        )
+    }
+
+    if (showReleaseEditor && isSuperAdmin && onPublishReleaseInfo != null) {
+        SuperAdminReleaseConfigDialog(
+            currentConfig = appConfig,
+            onSave = onPublishReleaseInfo,
+            onDismiss = { showReleaseEditor = false }
+        )
+    }
+
+    if (showDataResetDialog && onResetWorkspaceData != null) {
+        DataResetParentalDialog(
+            onConfirmReset = onResetWorkspaceData,
+            onDismiss = { showDataResetDialog = false }
         )
     }
 
@@ -234,17 +271,19 @@ fun SettingsScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f, fill = false)
+                            ) {
                                 Icon(Icons.Filled.CloudDone, contentDescription = null, tint = customColors.success)
                                 Spacer(Modifier.width(8.dp))
                                 Text("Firestore Offline Cache", style = MaterialTheme.typography.titleSmall)
                             }
-                            Spacer(Modifier.width(8.dp))
                             StatusPill(text = "Enabled", color = customColors.success)
                         }
                         Text(
@@ -259,9 +298,26 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Filled.Description, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
-                            Text("View Terms & Conditions")
+                            Text("View Terms & Conditions", textAlign = TextAlign.Center)
                         }
                     }
+                }
+
+                // App Version & Live Update Status (Available across all roles)
+                AppUpdateSettingsSection(
+                    report = effectiveUpdateReport,
+                    isChecking = isCheckingUpdate,
+                    onCheckNow = { onCheckUpdate?.invoke() },
+                    isSuperAdmin = isSuperAdmin,
+                    onOpenReleaseEditor = if (isSuperAdmin && onPublishReleaseInfo != null) {
+                        { showReleaseEditor = true }
+                    } else null
+                )
+
+                if (onResetWorkspaceData != null) {
+                    AdminDataResetCard(
+                        onOpenResetDialog = { showDataResetDialog = true }
+                    )
                 }
             }
         }

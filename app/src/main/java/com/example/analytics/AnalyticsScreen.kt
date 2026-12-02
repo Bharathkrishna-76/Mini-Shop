@@ -380,6 +380,7 @@ fun AnalyticsScreen(
             val hPad = responsiveHorizontalPadding(maxWidth)
             val twoColumnKpis = maxWidth < 360.dp || fontScale >= 1.35f
             val compactHeader = maxWidth < 340.dp || fontScale >= 1.4f
+            val twoRowTimeframe = (maxWidth < 360.dp && fontScale >= 1.5f) || (maxWidth < 400.dp && fontScale >= 1.75f)
 
             Column(modifier = Modifier.fillMaxSize()) {
                 // Compact Top Controls: Timeframe Segmented Bar + Comparison Tab Buttons
@@ -389,21 +390,16 @@ fun AnalyticsScreen(
                         .padding(horizontal = hPad, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Segmented Timeframe Control
+                    // Segmented Timeframe Control (2x2 grid on narrow enlarged-font screens)
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            AnalyticsTimeframe.entries.forEach { tf ->
-                                val isSelected = timeframe == tf
+                        val timeframeChip: @Composable (androidx.compose.foundation.layout.RowScope, AnalyticsTimeframe) -> Unit = { rowScope, tf ->
+                            val isSelected = timeframe == tf
+                            with(rowScope) {
                                 Surface(
                                     color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
                                     shape = RoundedCornerShape(9.dp),
@@ -419,11 +415,37 @@ fun AnalyticsScreen(
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                         color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                         textAlign = TextAlign.Center,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
                                     )
                                 }
+                            }
+                        }
+                        if (twoRowTimeframe) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                AnalyticsTimeframe.entries.chunked(2).forEach { pair ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        pair.forEach { tf -> timeframeChip(this, tf) }
+                                    }
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                AnalyticsTimeframe.entries.forEach { tf -> timeframeChip(this, tf) }
                             }
                         }
                     }
@@ -576,12 +598,12 @@ fun AnalyticsScreen(
                                 // 1. Interactive Daily Revenue Line/Area Chart
                                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                                     Column(modifier = Modifier.padding(16.dp)) {
-                                        Row(
+                                        FlowRow(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Column(modifier = Modifier.weight(1f)) {
+                                            Column(modifier = Modifier.weight(1f, fill = false)) {
                                                 Text(
                                                     text = "Revenue Growth Trend",
                                                     style = MaterialTheme.typography.titleMedium,
@@ -594,7 +616,6 @@ fun AnalyticsScreen(
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
-                                            Spacer(Modifier.width(8.dp))
                                             StatusPill(
                                                 text = "${if (growthPercent >= 0) "+" else ""}$growthPercent%",
                                                 color = if (growthPercent >= 0) customColors.success else MaterialTheme.colorScheme.error
@@ -609,48 +630,89 @@ fun AnalyticsScreen(
                                         Spacer(Modifier.height(12.dp))
                                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                                         Spacer(Modifier.height(10.dp))
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "Daily Average",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                Text(
-                                                    text = Formatters.currency(dailyAverage),
-                                                    style = MaterialTheme.typography.titleSmall.copy(
-                                                        fontFamily = MonoFontFamily,
-                                                        fontWeight = FontWeight.Bold
-                                                    ),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            Spacer(Modifier.width(8.dp))
+                                        if (compactHeader) {
                                             Column(
-                                                modifier = Modifier.weight(1f),
-                                                horizontalAlignment = Alignment.End
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
-                                                Text(
-                                                    text = "Peak Day (${peakDay?.label ?: "-"})",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    textAlign = TextAlign.End
-                                                )
-                                                Text(
-                                                    text = Formatters.currency(peakDay?.value ?: 0.0),
-                                                    style = MaterialTheme.typography.titleSmall.copy(
-                                                        fontFamily = MonoFontFamily,
-                                                        fontWeight = FontWeight.Bold
-                                                    ),
-                                                    color = customColors.success,
-                                                    textAlign = TextAlign.End,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
+                                                Column {
+                                                    Text(
+                                                        text = "Daily Average",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    Text(
+                                                        text = Formatters.currency(dailyAverage),
+                                                        style = MaterialTheme.typography.titleSmall.copy(
+                                                            fontFamily = MonoFontFamily,
+                                                            fontWeight = FontWeight.Bold
+                                                        ),
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Column {
+                                                    Text(
+                                                        text = "Peak Day (${peakDay?.label ?: "-"})",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    Text(
+                                                        text = Formatters.currency(peakDay?.value ?: 0.0),
+                                                        style = MaterialTheme.typography.titleSmall.copy(
+                                                            fontFamily = MonoFontFamily,
+                                                            fontWeight = FontWeight.Bold
+                                                        ),
+                                                        color = customColors.success,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Daily Average",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    Text(
+                                                        text = Formatters.currency(dailyAverage),
+                                                        style = MaterialTheme.typography.titleSmall.copy(
+                                                            fontFamily = MonoFontFamily,
+                                                            fontWeight = FontWeight.Bold
+                                                        ),
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Spacer(Modifier.width(8.dp))
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    horizontalAlignment = Alignment.End
+                                                ) {
+                                                    Text(
+                                                        text = "Peak Day (${peakDay?.label ?: "-"})",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        textAlign = TextAlign.End
+                                                    )
+                                                    Text(
+                                                        text = Formatters.currency(peakDay?.value ?: 0.0),
+                                                        style = MaterialTheme.typography.titleSmall.copy(
+                                                            fontFamily = MonoFontFamily,
+                                                            fontWeight = FontWeight.Bold
+                                                        ),
+                                                        color = customColors.success,
+                                                        textAlign = TextAlign.End,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -731,19 +793,18 @@ fun AnalyticsScreen(
                         if (branchComparison.isNotEmpty()) {
                             GlassCard(modifier = Modifier.fillMaxWidth()) {
                                 Column(modifier = Modifier.padding(16.dp)) {
-                                    Row(
+                                    FlowRow(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
                                             text = "Branch Visual Comparison",
                                             style = MaterialTheme.typography.titleMedium,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
-                                        Spacer(Modifier.width(8.dp))
                                         StatusPill(
                                             text = "${branchComparison.size} shops",
                                             color = MaterialTheme.colorScheme.primary
@@ -862,19 +923,18 @@ fun AnalyticsScreen(
                         if (workerComparison.isNotEmpty()) {
                             GlassCard(modifier = Modifier.fillMaxWidth()) {
                                 Column(modifier = Modifier.padding(16.dp)) {
-                                    Row(
+                                    FlowRow(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
                                             text = "Staff Comparison",
                                             style = MaterialTheme.typography.titleMedium,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
-                                        Spacer(Modifier.width(8.dp))
                                         StatusPill(
                                             text = "${workerComparison.size} active",
                                             color = customColors.success
@@ -952,19 +1012,18 @@ fun AnalyticsScreen(
                             }
                             GlassCard(modifier = Modifier.fillMaxWidth()) {
                                 Column(modifier = Modifier.padding(16.dp)) {
-                                    Row(
+                                    FlowRow(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
                                             text = "Top Items (${productMetric.label})",
                                             style = MaterialTheme.typography.titleMedium,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
-                                        Spacer(Modifier.width(8.dp))
                                         StatusPill(
                                             text = "Top ${productComparison.size}",
                                             color = MaterialTheme.colorScheme.tertiary
@@ -1101,7 +1160,8 @@ private fun CompactStatTile(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }

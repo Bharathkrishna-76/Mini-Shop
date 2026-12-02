@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -27,8 +28,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -111,7 +112,8 @@ fun ProfileScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 520.dp)
-                .padding(horizontal = 24.dp),
+                .safeDrawingPadding()
+                .padding(horizontal = 24.dp, vertical = 16.dp),
             title = { Text("Change 4-Digit PIN") },
             text = {
                 Column(
@@ -170,6 +172,7 @@ fun ProfileScreen(
             }
         )
 
+        val fontScale = LocalDensity.current.fontScale
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
@@ -178,6 +181,7 @@ fun ProfileScreen(
                 .imePadding()
         ) {
             val hPad = responsiveHorizontalPadding(maxWidth, maxContentWidth = 720.dp)
+            val stackRows = maxWidth < 340.dp || fontScale >= 1.4f
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -191,15 +195,15 @@ fun ProfileScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text("Account Details", style = MaterialTheme.typography.titleMedium)
-                        ProfileRow("Name", displayName)
-                        ProfileRow("Email", email)
-                        ProfileRow("Role", roleLabel)
+                        ProfileRow("Name", displayName, stackRows)
+                        ProfileRow("Email", email, stackRows)
+                        ProfileRow("Role", roleLabel, stackRows)
                         if (worker != null) {
-                            ProfileRow("Employee ID", worker.employeeId)
-                            ProfileRow("Assigned Shop", worker.shopName)
-                            ProfileRow("Mobile", worker.mobile)
-                            ProfileRow("Joining Date", worker.joiningDate)
-                            ProfileRow("Total Sales", Formatters.currency(worker.totalSales))
+                            ProfileRow("Employee ID", worker.employeeId, stackRows)
+                            ProfileRow("Assigned Shop", worker.shopName, stackRows)
+                            ProfileRow("Mobile", worker.mobile, stackRows)
+                            ProfileRow("Joining Date", worker.joiningDate, stackRows)
+                            ProfileRow("Total Sales", Formatters.currency(worker.totalSales), stackRows)
                         }
                     }
                 }
@@ -234,7 +238,10 @@ fun ProfileScreen(
                             ) {
                                 Icon(Icons.Filled.CameraAlt, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
-                                Text(if (isBusy) "Uploading Photo..." else "Update Live Verification Photo")
+                                Text(
+                                    text = if (isBusy) "Uploading Photo..." else "Update Live Verification Photo",
+                                    textAlign = TextAlign.Center
+                                )
                             }
                             if (onChangePin != null) {
                                 OutlinedButton(
@@ -244,7 +251,7 @@ fun ProfileScreen(
                                 ) {
                                     Icon(Icons.Filled.Pin, contentDescription = null)
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Change 4-Digit PIN")
+                                    Text("Change 4-Digit PIN", textAlign = TextAlign.Center)
                                 }
                             }
                         }
@@ -259,7 +266,7 @@ fun ProfileScreen(
                         .heightIn(min = 50.dp)
                         .testTag("profile_sign_out_button")
                 ) {
-                    Icon(Icons.Filled.Logout, contentDescription = null)
+                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text("Sign Out")
                 }
@@ -269,9 +276,8 @@ fun ProfileScreen(
 }
 
 @Composable
-private fun ProfileRow(label: String, value: String) {
-    val fontScale = LocalDensity.current.fontScale
-    if (fontScale >= 1.6f) {
+private fun ProfileRow(label: String, value: String, stackRows: Boolean) {
+    if (stackRows) {
         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(value, style = MaterialTheme.typography.bodyMedium)

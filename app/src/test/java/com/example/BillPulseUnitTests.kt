@@ -3,17 +3,34 @@ package com.example
 import androidx.biometric.BiometricManager.Authenticators
 import com.example.auth.BiometricHelper
 import com.example.billing.formatReceiptText
+import com.example.firebase.AdminAccount
+import com.example.firebase.AdminStatus
+import com.example.firebase.AppConfig
 import com.example.firebase.BillPulseRepository
 import com.example.firebase.CatalogCategory
+import com.example.firebase.GmailVerificationResult
+import com.example.firebase.GmailValidator
+import com.example.firebase.LicenseStatus
 import com.example.firebase.PaymentMode
 import com.example.firebase.Sale
 import com.example.firebase.ShopStatus
 import com.example.firebase.WorkerStatus
+import com.example.admin.DataResetParentalGuard
+import com.example.admin.DataResetSelection
+import com.example.reports.ReportDatePreset
+import com.example.reports.ReportFilterConfig
 import com.example.reports.ReportGrouping
+import com.example.reports.buildExcelWorkbookBytes
 import com.example.reports.buildReportRows
 import com.example.reports.buildSalesCsv
 import com.example.reports.csvEscape
+import com.example.reports.filterSalesForReport
 import com.example.ui.components.Formatters
+import com.example.update.AppUpdateChecker
+import com.example.update.AppUpdateSeverity
+import com.example.update.GitHubReleaseSnapshot
+import java.io.ByteArrayInputStream
+import java.util.zip.ZipInputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -188,4 +205,250 @@ class BillPulseUnitTests {
         assertFalse(minimal.contains("Note:"))
         assertFalse(minimal.contains("Billed By:"))
     }
+
+    @Test
+    fun `gmail validator verifies live typing, rejects non-gmail, duplicates, blocked, and super admin email`() {
+        assertTrue(GmailValidator.verifyWhileTyping("") is GmailVerificationResult.Empty)
+        assertTrue(GmailValidator.verifyWhileTyping("alex.patel") is GmailVerificationResult.Incomplete)
+        assertTrue(GmailValidator.verifyWhileTyping("alex.patel@gm") is GmailVerificationResult.Incomplete)
+
+        val nonGmail = GmailValidator.verifyWhileTyping("alex.patel@yahoo.com")
+        assertTrue(nonGmail is GmailVerificationResult.Invalid)
+        assertFalse(nonGmail.isValid)
+
+        val reserved = GmailValidator.verifyWhileTyping("echo.cloud76@gmail.com")
+        assertTrue(reserved is GmailVerificationResult.Invalid)
+        assertFalse(reserved.isValid)
+
+        val dup = GmailValidator.verifyWhileTyping(
+            rawInput = "priya.sharma@gmail.com",
+            existingEmails = setOf("priya.sharma@gmail.com")
+        )
+        assertTrue(dup is GmailVerificationResult.Invalid)
+
+        val blocked = GmailValidator.verifyWhileTyping(
+            rawInput = "owner.admin@gmail.com",
+            blockedEmails = setOf("owner.admin@gmail.com")
+        )
+        assertTrue(blocked is GmailVerificationResult.Invalid)
+
+        val valid = GmailValidator.verifyWhileTyping("  New.Worker99@Gmail.com ")
+        assertTrue(valid is GmailVerificationResult.Valid)
+        assertEquals("new.worker99@gmail.com", valid.normalizedEmail)
+        assertTrue(GmailValidator.isValidGmailSyntax("staff.user@gmail.com"))
+        assertFalse(GmailValidator.isValidGmailSyntax("ab@gmail.com"))
+    }
+
+    @Test
+    fun `admin account license status enforces active, deactivated, and expiration windows`() {
+        val now = 1_750_000_000_000L
+        val activeAdmin = AdminAccount(
+            status = AdminStatus.ACTIVE.name,
+            licenseStatus = LicenseStatus.ACTIVE.name,
+            licenseExpiresAtMillis = now + 5 * 86_400_000L
+        )
+        assertEquals(LicenseStatus.ACTIVE, activeAdmin.effectiveLicenseStatus(now))
+        assertEquals(5, activeAdmin.daysRemaining(now))
+        assertTrue(activeAdmin.isAccessAllowed(now))
+
+        val expiredAdmin = activeAdmin.copy(licenseExpiresAtMillis = now - 1000L)
+        assertEquals(LicenseStatus.EXPIRED, expiredAdmin.effectiveLicenseStatus(now))
+        assertEquals(0, expiredAdmin.daysRemaining(now))
+        assertFalse(expiredAdmin.isAccessAllowed(now))
+
+        val deactivatedLicense = activeAdmin.copy(licenseStatus = LicenseStatus.DEACTIVATED.name)
+        assertEquals(LicenseStatus.DEACTIVATED, deactivatedLicense.effectiveLicenseStatus(now))
+        assertFalse(deactivatedLicense.isAccessAllowed(now))
+
+        val inactiveAccount = activeAdmin.copy(status = AdminStatus.INACTIVE.name)
+        assertFalse(inactiveAccount.isAccessAllowed(now))
+    }
+
+    @Test
+    fun `app update checker parses SemVer, validates repo and URLs, and evaluates all severities`() {
+        assertEquals(listOf(1, 2, 3), AppUpdateChecker.parseSemVer("v1.2.3-beta"))
+        assertEquals(listOf(2, 0, 0), AppUpdateChecker.parseSemVer("2"))
+        assertTrue(AppUpdateChecker.compareSemVer(listOf(1, 2, 0), listOf(1, 1, 9)) > 0)
+        assertTrue(AppUpdateChecker.compareSemVer(listOf(1, 0, 0), listOf(1, 0, 0)) == 0)
+
+        assertTrue(AppUpdateChecker.isValidGitHubRepoSlug("echo-org/billpulse"))
+        assertFalse(AppUpdateChecker.isValidGitHubRepoSlug("https://github.com/echo-org/billpulse"))
+        assertTrue(AppUpdateChecker.isValidHttpsUrl("https://github.com/echo-org/billpulse/releases"))
+        assertFalse(AppUpdateChecker.isValidHttpsUrl("http://github.com/echo-org/billpulse"))
+
+        val unconfigured = AppUpdateChecker.evaluateAppUpdateStatus(
+            installedVersionCode = 1,
+            installedVersionName = "1.0.0",
+            appConfig = AppConfig()
+        )
+        assertEquals(AppUpdateSeverity.NOT_CONFIGURED, unconfigured.severity)
+
+        val upToDate = AppUpdateChecker.evaluateAppUpdateStatus(
+            installedVersionCode = 3,
+            installedVersionName = "1.0.3",
+            appConfig = AppConfig(
+                latestVersionCode = 3,
+                latestVersionName = "1.0.3",
+                minimumVersionCode = 1,
+                releaseUrl = "https://github.com/echo-org/billpulse/releases"
+            )
+        )
+        assertEquals(AppUpdateSeverity.UP_TO_DATE, upToDate.severity)
+
+        val updateByCode = AppUpdateChecker.evaluateAppUpdateStatus(
+            installedVersionCode = 3,
+            installedVersionName = "1.0.3",
+            appConfig = AppConfig(
+                latestVersionCode = 5,
+                latestVersionName = "1.0.5",
+                minimumVersionCode = 2,
+                releaseNotes = "Bug fixes",
+                releaseUrl = "https://github.com/echo-org/billpulse/releases/v1.0.5"
+            )
+        )
+        assertEquals(AppUpdateSeverity.UPDATE_AVAILABLE, updateByCode.severity)
+        assertEquals("https://github.com/echo-org/billpulse/releases/v1.0.5", updateByCode.downloadUrl)
+
+        val updateByGitHubTag = AppUpdateChecker.evaluateAppUpdateStatus(
+            installedVersionCode = 3,
+            installedVersionName = "1.0.3",
+            appConfig = AppConfig(githubRepo = "echo-org/billpulse"),
+            githubRelease = GitHubReleaseSnapshot(
+                tagName = "v1.1.0",
+                title = "v1.1.0",
+                releaseNotes = "GitHub release",
+                htmlUrl = "https://github.com/echo-org/billpulse/releases/tag/v1.1.0",
+                apkDownloadUrl = "https://github.com/echo-org/billpulse/releases/download/v1.1.0/app.apk"
+            )
+        )
+        assertEquals(AppUpdateSeverity.UPDATE_AVAILABLE, updateByGitHubTag.severity)
+        assertEquals(
+            "https://github.com/echo-org/billpulse/releases/download/v1.1.0/app.apk",
+            updateByGitHubTag.downloadUrl
+        )
+
+        val requiredUpdate = AppUpdateChecker.evaluateAppUpdateStatus(
+            installedVersionCode = 2,
+            installedVersionName = "1.0.2",
+            appConfig = AppConfig(
+                latestVersionCode = 6,
+                latestVersionName = "1.0.6",
+                minimumVersionCode = 4
+            )
+        )
+        assertEquals(AppUpdateSeverity.REQUIRED_UPDATE, requiredUpdate.severity)
+
+        val errored = AppUpdateChecker.evaluateAppUpdateStatus(
+            installedVersionCode = 2,
+            installedVersionName = "1.0.2",
+            appConfig = AppConfig(),
+            errorMessage = "Network timeout"
+        )
+        assertEquals(AppUpdateSeverity.ERROR, errored.severity)
+        assertEquals("Network timeout", errored.statusDetail)
+    }
+
+    @Test
+    fun `parental data reset guard enforces math answer, phrase, countdown, and scope selection`() {
+        val challenge = DataResetParentalGuard.Challenge(left = 14, right = 9)
+        assertEquals(23, challenge.expectedAnswer)
+
+        val validSelection = DataResetSelection(clearSales = true, clearAuditLogs = false, resetWorkerTotals = false, clearArchivedCatalog = false)
+        val emptySelection = DataResetSelection(clearSales = false, clearAuditLogs = false, resetWorkerTotals = false, clearArchivedCatalog = false)
+
+        // Fails if any condition is missing
+        assertFalse(DataResetParentalGuard.isVerificationSatisfied(validSelection.hasAnySelected, challenge, "22", "RESET DATA", 0))
+        assertFalse(DataResetParentalGuard.isVerificationSatisfied(validSelection.hasAnySelected, challenge, "23", "reset data", 0))
+        assertFalse(DataResetParentalGuard.isVerificationSatisfied(validSelection.hasAnySelected, challenge, "23", "RESET DATA", 1))
+        assertFalse(DataResetParentalGuard.isVerificationSatisfied(emptySelection.hasAnySelected, challenge, "23", "RESET DATA", 0))
+
+        // Passes when all conditions satisfied
+        assertTrue(DataResetParentalGuard.isVerificationSatisfied(validSelection.hasAnySelected, challenge, " 23 ", " RESET DATA ", 0))
+    }
+
+    @Test
+    fun `custom report filtering and excel xlsx generation produce valid sheets and escaped XML`() {
+        val sales = listOf(
+            Sale(
+                id = "s1",
+                billNumber = "BP-20261202-1001",
+                shopId = "shop-1",
+                shopName = "Alpha & Co",
+                workerId = "w1",
+                workerName = "Aarav",
+                itemName = "Haircut & Styling <VIP>",
+                category = CatalogCategory.SERVICES.name,
+                quantity = 1,
+                unitPrice = 600.0,
+                discount = 50.0,
+                amount = 550.0,
+                paymentMode = PaymentMode.UPI.name,
+                date = "2026-12-02",
+                month = "2026-12"
+            ),
+            Sale(
+                id = "s2",
+                billNumber = "BP-20261202-1002",
+                shopId = "shop-2",
+                shopName = "Beta Branch",
+                workerId = "w2",
+                workerName = "Neha",
+                itemName = "Serum",
+                category = CatalogCategory.PRODUCTS.name,
+                quantity = 2,
+                unitPrice = 200.0,
+                discount = 0.0,
+                amount = 400.0,
+                paymentMode = PaymentMode.CASH.name,
+                date = "2026-12-02",
+                month = "2026-12"
+            )
+        )
+
+        val config = ReportFilterConfig(
+            customTitle = "Q4 Alpha & Co Report",
+            customNotes = "Prepared for audit <2026>",
+            datePreset = ReportDatePreset.ALL_TIME,
+            selectedShop = "Alpha & Co",
+            selectedPaymentMode = PaymentMode.UPI.name,
+            selectedCategory = CatalogCategory.SERVICES.name
+        )
+
+        val filtered = filterSalesForReport(sales, config)
+        assertEquals(1, filtered.size)
+        assertEquals("BP-20261202-1001", filtered.first().billNumber)
+
+        val rows = buildReportRows(filtered, ReportGrouping.SHOP_WISE)
+        val xlsxBytes = buildExcelWorkbookBytes(
+            grouping = ReportGrouping.SHOP_WISE,
+            filteredSales = filtered,
+            rows = rows,
+            filter = config
+        )
+        assertTrue(xlsxBytes.size > 500)
+
+        val entries = mutableMapOf<String, String>()
+        ZipInputStream(ByteArrayInputStream(xlsxBytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                entries[entry.name] = zis.readBytes().toString(Charsets.UTF_8)
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+
+        assertTrue(entries.containsKey("[Content_Types].xml"))
+        assertTrue(entries.containsKey("xl/workbook.xml"))
+        assertTrue(entries.containsKey("xl/worksheets/sheet1.xml"))
+        assertTrue(entries.containsKey("xl/worksheets/sheet2.xml"))
+
+        val sheet1 = entries["xl/worksheets/sheet1.xml"].orEmpty()
+        assertTrue(sheet1.contains("Q4 Alpha &amp; Co Report"))
+        assertTrue(sheet1.contains("Prepared for audit &lt;2026&gt;"))
+
+        val sheet2 = entries["xl/worksheets/sheet2.xml"].orEmpty()
+        assertTrue(sheet2.contains("BP-20261202-1001"))
+        assertTrue(sheet2.contains("Haircut &amp; Styling &lt;VIP&gt;"))
+    }
 }
+
