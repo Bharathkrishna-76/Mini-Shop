@@ -1,5 +1,9 @@
 package com.example.auth
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +76,7 @@ import com.example.update.AppUpdateNotificationBanner
 import com.example.update.AppUpdateNotificationHelper
 import com.example.update.AppUpdateReport
 import com.example.update.AppUpdateSeverity
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -84,33 +90,61 @@ fun LoginScreen(
 ) {
     var showTermsDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var loginUpdateReport by remember { mutableStateOf<AppUpdateReport?>(null) }
+    var checkingLoginUpdate by remember { mutableStateOf(false) }
     var showLoginUpdateDialog by remember { mutableStateOf(false) }
+    var notifPermissionRequested by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    val loginNotifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val rep = loginUpdateReport
+        if (granted && rep != null) {
+            AppUpdateNotificationHelper.notifyUpdateIfNeeded(context, rep, forceNotify = true)
+        }
+    }
+
+    fun checkLoginGitHubUpdate(forceNotify: Boolean = false) {
         val repoSlug = AppUpdateChecker.defaultGitHubRepo()
-        if (repoSlug.isNotBlank() && AppUpdateChecker.isValidGitHubRepoSlug(repoSlug)) {
+        if (repoSlug.isBlank() || checkingLoginUpdate) return
+        checkingLoginUpdate = true
+        scope.launch {
+            AppUpdateNotificationHelper.ensureChannel(context)
             val ghSnap = AppUpdateChecker.fetchLatestGitHubRelease(repoSlug).getOrNull()
+            checkingLoginUpdate = false
             if (ghSnap != null) {
                 val evaluated = AppUpdateChecker.evaluateAppUpdateStatus(
                     appConfig = AppConfig(githubRepo = repoSlug),
-                    githubRelease = ghSnap
+                    githubRelease = ghSnap,
+                    checkedRepoSlug = repoSlug
                 )
                 loginUpdateReport = evaluated
                 if (evaluated.severity == AppUpdateSeverity.UPDATE_AVAILABLE ||
                     evaluated.severity == AppUpdateSeverity.REQUIRED_UPDATE
                 ) {
-                    AppUpdateNotificationHelper.notifyUpdateIfNeeded(context, evaluated)
+                    if (AppUpdateNotificationHelper.hasNotificationPermission(context)) {
+                        AppUpdateNotificationHelper.notifyUpdateIfNeeded(context, evaluated, forceNotify = forceNotify)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notifPermissionRequested) {
+                        notifPermissionRequested = true
+                        runCatching {
+                            loginNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
                 }
             }
         }
     }
 
+    LaunchedEffect(Unit) {
+        checkLoginGitHubUpdate(forceNotify = false)
+    }
+
     if (showLoginUpdateDialog && loginUpdateReport != null) {
         AppUpdateDetailsDialog(
             report = loginUpdateReport!!,
-            isChecking = false,
-            onCheckNow = {},
+            isChecking = checkingLoginUpdate,
+            onCheckNow = { checkLoginGitHubUpdate(forceNotify = true) },
             onDismiss = { showLoginUpdateDialog = false },
             isMandatory = loginUpdateReport!!.severity == AppUpdateSeverity.REQUIRED_UPDATE
         )

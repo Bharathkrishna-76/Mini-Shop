@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag (e.g. v1.0.2)'
+        description: 'Release tag higher than installed app version (e.g. v1.0.3)'
         required: true
         type: string
       build_type:
@@ -283,6 +283,7 @@ jobs:
           body: ${{ inputs.release_notes }}
           generate_release_notes: ${{ steps.release_meta.outputs.has_custom_notes == 'false' }}
           prerelease: ${{ inputs.prerelease == true }}
+          make_latest: ${{ inputs.prerelease != true && 'true' || 'false' }}
           fail_on_unmatched_files: true
           files: |
             release-artifacts/*

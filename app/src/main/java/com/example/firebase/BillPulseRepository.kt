@@ -154,12 +154,14 @@ class BillPulseRepository(
                     "Release URL must start with https://"
                 }
             }
-            val cleanRepo = githubRepo.trim().take(120)
-            if (cleanRepo.isNotEmpty()) {
-                require(cleanRepo.matches(Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"))) {
-                    "GitHub repo must follow owner/repo format."
+            val rawRepo = githubRepo.trim()
+            val cleanRepo = if (rawRepo.isNotEmpty()) {
+                val normalized = com.example.update.AppUpdateChecker.normalizeGitHubRepoSlug(rawRepo).take(120)
+                require(normalized.isNotEmpty()) {
+                    "GitHub repo must be owner/repo or https://github.com/owner/repo."
                 }
-            }
+                normalized
+            } else ""
             val docRef = db.document(path)
             val existing = docRef.get().await()
             val payload = mutableMapOf<String, Any>(
@@ -193,6 +195,41 @@ class BillPulseRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
+        }
+    }
+
+    /**
+     * When Super Admin runs an APK built by GitHub Actions (which embeds DEFAULT_GITHUB_REPO),
+     * automatically registers that repository in Firestore app_config/system if not set yet so
+     * every Admin and Worker device—even older APKs—starts receiving GitHub release updates.
+     */
+    suspend fun syncDefaultGitHubRepoIfUnset(repoSlug: String) {
+        val cleanRepo = com.example.update.AppUpdateChecker.normalizeGitHubRepoSlug(repoSlug).take(120)
+        if (cleanRepo.isBlank()) return
+        val email = auth.currentUser?.email?.trim()?.lowercase() ?: return
+        if (email != SUPER_ADMIN_EMAIL) return
+        val uid = auth.currentUser?.uid ?: return
+        val path = "app_config/system"
+        try {
+            val docRef = db.document(path)
+            val snap = docRef.get().await()
+            val existingRepo = snap.getString("githubRepo")?.trim().orEmpty()
+            if (existingRepo.isNotBlank()) return
+            val payload = mutableMapOf<String, Any>(
+                "githubRepo" to cleanRepo,
+                "updatedBy" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!snap.exists()) {
+                payload["maintenanceMode"] = false
+                payload["maintenanceMessage"] = "System is currently undergoing scheduled maintenance. Please check back shortly."
+                payload["backupEnabled"] = true
+            }
+            docRef.set(payload, SetOptions.merge()).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Non-blocking best-effort sync
         }
     }
 

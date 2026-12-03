@@ -78,6 +78,9 @@ import com.example.theme.BillPulseColors
 import com.example.theme.LocalBillPulseColors
 import com.example.ui.components.GlassCard
 import com.example.ui.components.StatusPill
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -379,6 +382,14 @@ fun AppUpdateSettingsSection(
                 }
             )
             UpdateMetaRow(
+                label = "GitHub Repo",
+                value = report.checkedRepoSlug.ifBlank { "Not linked" }
+            )
+            UpdateMetaRow(
+                label = "GitHub Repo",
+                value = report.checkedRepoSlug.ifBlank { "Not linked" }
+            )
+            UpdateMetaRow(
                 label = "Source & Checked",
                 value = "${report.sourceLabel} • $timeText"
             )
@@ -489,9 +500,9 @@ fun AppUpdateDetailsDialog(
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 360.dp)
+                    .heightIn(max = 420.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     text = report.statusHeadline,
@@ -526,7 +537,14 @@ fun AppUpdateDetailsDialog(
                         value = "Build ${report.minimumVersionCode}"
                     )
                 }
-                UpdateMetaRow(label = "Source", value = report.sourceLabel)
+                UpdateMetaRow(
+                    label = "Source",
+                    value = if (report.checkedRepoSlug.isNotBlank() && !report.sourceLabel.contains(report.checkedRepoSlug)) {
+                        "${report.sourceLabel} (${report.checkedRepoSlug})"
+                    } else {
+                        report.sourceLabel
+                    }
+                )
                 if (report.releaseNotes.isNotBlank()) {
                     Text(
                         text = "What's New",
@@ -595,6 +613,7 @@ fun SuperAdminReleaseConfigDialog(
     ) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var versionCodeText by remember(currentConfig.latestVersionCode) {
         mutableStateOf(
             if (currentConfig.latestVersionCode > 0) currentConfig.latestVersionCode.toString()
@@ -611,8 +630,8 @@ fun SuperAdminReleaseConfigDialog(
             if (currentConfig.minimumVersionCode > 0) currentConfig.minimumVersionCode.toString() else "0"
         )
     }
-    var githubRepoText by remember(currentConfig.githubRepo) {
-        mutableStateOf(currentConfig.githubRepo)
+    var githubRepoText by remember(currentConfig.githubRepo, currentConfig.releaseUrl) {
+        mutableStateOf(AppUpdateChecker.resolveEffectiveGitHubRepo(currentConfig))
     }
     var releaseUrlText by remember(currentConfig.releaseUrl) {
         mutableStateOf(currentConfig.releaseUrl)
@@ -620,10 +639,13 @@ fun SuperAdminReleaseConfigDialog(
     var releaseNotesText by remember(currentConfig.releaseNotes) {
         mutableStateOf(currentConfig.releaseNotes)
     }
+    var fetchingGitHub by remember { mutableStateOf(false) }
+    var fetchFeedback by remember { mutableStateOf<String?>(null) }
 
     val parsedCode = versionCodeText.trim().toIntOrNull()
     val parsedMinCode = minCodeText.trim().toIntOrNull()
-    val repoValid = githubRepoText.isBlank() || AppUpdateChecker.isValidGitHubRepoSlug(githubRepoText)
+    val normalizedRepo = AppUpdateChecker.normalizeGitHubRepoSlug(githubRepoText)
+    val repoValid = githubRepoText.isBlank() || normalizedRepo.isNotBlank()
     val urlValid = releaseUrlText.isBlank() || AppUpdateChecker.isValidHttpsUrl(releaseUrlText)
     val canSave = parsedCode != null && parsedCode >= 0 &&
         parsedMinCode != null && parsedMinCode >= 0 &&
@@ -648,19 +670,95 @@ fun SuperAdminReleaseConfigDialog(
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 400.dp)
+                    .heightIn(max = 420.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Set latest release details so Super Admin, Admins, and Workers see live update status.",
+                    text = "Link your public GitHub repo (owner/repo or full GitHub URL) or publish release details so Super Admin, Admins, and Workers receive automatic update alerts.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(
+                    value = githubRepoText,
+                    onValueChange = { if (it.length <= 200) githubRepoText = it },
+                    label = { Text("GitHub Repo (owner/repo or URL)") },
+                    isError = !repoValid,
+                    supportingText = if (!repoValid) {
+                        { Text("Use owner/repo or https://github.com/owner/repo") }
+                    } else if (normalizedRepo.isNotBlank() && normalizedRepo != githubRepoText.trim()) {
+                        { Text("Will save as: $normalizedRepo") }
+                    } else null,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("release_github_repo_input")
+                )
+                if (normalizedRepo.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            fetchingGitHub = true
+                            fetchFeedback = null
+                            scope.launch {
+                                val res = AppUpdateChecker.fetchLatestGitHubRelease(normalizedRepo)
+                                fetchingGitHub = false
+                                res.fold(
+                                    onSuccess = { snap ->
+                                        if (snap == null) {
+                                            fetchFeedback = "No published GitHub Releases found in $normalizedRepo yet."
+                                        } else {
+                                            val cleanTag = snap.tagName.trim().removePrefix("v").removePrefix("V")
+                                            if (cleanTag.isNotBlank()) {
+                                                versionNameText = cleanTag
+                                                AppUpdateChecker.deriveVersionCodeFromTag(cleanTag)?.let { derived ->
+                                                    versionCodeText = derived.toString()
+                                                }
+                                            }
+                                            val url = snap.apkDownloadUrl?.takeIf { it.isNotBlank() }
+                                                ?: snap.htmlUrl.takeIf { it.isNotBlank() }
+                                            if (!url.isNullOrBlank()) {
+                                                releaseUrlText = url
+                                            }
+                                            if (snap.releaseNotes.isNotBlank()) {
+                                                releaseNotesText = snap.releaseNotes
+                                            }
+                                            githubRepoText = normalizedRepo
+                                            fetchFeedback = "Loaded release ${snap.tagName} from $normalizedRepo. Tap Publish to notify all devices."
+                                        }
+                                    },
+                                    onFailure = { err ->
+                                        fetchFeedback = "Fetch failed: ${err.localizedMessage ?: "Check repo visibility & internet."}"
+                                    }
+                                )
+                            }
+                        },
+                        enabled = !fetchingGitHub,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("fetch_github_release_button")
+                    ) {
+                        if (fetchingGitHub) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Fetching Latest Release...")
+                        } else {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Fetch Latest Release from GitHub")
+                        }
+                    }
+                }
+                fetchFeedback?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (msg.startsWith("Loaded")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                    )
+                }
+                OutlinedTextField(
                     value = versionNameText,
                     onValueChange = { if (it.length <= 40) versionNameText = it },
-                    label = { Text("Latest Version Name (e.g. 1.0.2)") },
+                    label = { Text("Latest Version Name (e.g. 1.0.3)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("release_version_name_input")
                 )
@@ -679,17 +777,6 @@ fun SuperAdminReleaseConfigDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("release_min_code_input")
-                )
-                OutlinedTextField(
-                    value = githubRepoText,
-                    onValueChange = { if (it.length <= 120) githubRepoText = it },
-                    label = { Text("GitHub Repo (optional owner/repo)") },
-                    isError = !repoValid,
-                    supportingText = if (!repoValid) {
-                        { Text("Use owner/repo format, e.g. myorg/billpulse") }
-                    } else null,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("release_github_repo_input")
                 )
                 OutlinedTextField(
                     value = releaseUrlText,
@@ -721,7 +808,7 @@ fun SuperAdminReleaseConfigDialog(
                         parsedMinCode ?: 0,
                         releaseNotesText.trim(),
                         releaseUrlText.trim(),
-                        githubRepoText.trim()
+                        normalizedRepo
                     )
                     onDismiss()
                 },
@@ -792,6 +879,9 @@ fun rememberAppUpdateController(
     var lastCheckedMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     var startupPromptedKey by remember { mutableStateOf<String?>(null) }
     var notificationPermissionRequested by remember { mutableStateOf(false) }
+    var activeCheckJob by remember { mutableStateOf<Job?>(null) }
+    var latestAppConfigRef by remember { mutableStateOf(appConfig) }
+    latestAppConfigRef = appConfig
 
     val initialReport = remember {
         AppUpdateChecker.evaluateAppUpdateStatus(
@@ -857,51 +947,64 @@ fun rememberAppUpdateController(
     fun runCheck(
         showModalAfter: Boolean = false,
         allowStartupPrompt: Boolean = false,
-        forceOsNotify: Boolean = false
+        forceOsNotify: Boolean = false,
+        restartIfRunning: Boolean = false
     ) {
-        if (controller.isChecking) return
+        if (activeCheckJob?.isActive == true) {
+            if (!restartIfRunning) return
+            activeCheckJob?.cancel()
+        }
         controller.isChecking = true
         if (showModalAfter) {
             controller.showDetailsDialog = true
         }
-        scope.launch {
-            val serverResult = repository.fetchAppConfigFromServer()
-            val effectiveCfg = serverResult.getOrElse { appConfig }
-            var ghRelease: GitHubReleaseSnapshot? = latestGithub
-            var errMsg: String? = null
+        activeCheckJob = scope.launch {
+            try {
+                val serverResult = repository.fetchAppConfigFromServer()
+                val effectiveCfg = serverResult.getOrElse { latestAppConfigRef }
+                var ghRelease: GitHubReleaseSnapshot? = latestGithub
+                var errMsg: String? = null
 
-            val repoSlug = AppUpdateChecker.resolveEffectiveGitHubRepo(effectiveCfg)
-            if (repoSlug.isNotBlank()) {
-                val ghResult = AppUpdateChecker.fetchLatestGitHubRelease(repoSlug)
-                ghResult.fold(
-                    onSuccess = { snap -> ghRelease = snap },
-                    onFailure = { err ->
-                        // Only surface GitHub error if Firestore Cloud Release Config also has no version info
-                        if (effectiveCfg.latestVersionCode <= 0 && effectiveCfg.latestVersionName.isBlank()) {
-                            errMsg = err.localizedMessage ?: "Failed to query GitHub release."
+                val repoSlug = AppUpdateChecker.resolveEffectiveGitHubRepo(effectiveCfg)
+                if (repoSlug.isNotBlank()) {
+                    val ghResult = AppUpdateChecker.fetchLatestGitHubRelease(repoSlug)
+                    ghResult.fold(
+                        onSuccess = { snap -> ghRelease = snap },
+                        onFailure = { err ->
+                            // Only surface GitHub error if Firestore Cloud Release Config also has no version info
+                            if (effectiveCfg.latestVersionCode <= 0 && effectiveCfg.latestVersionName.isBlank()) {
+                                errMsg = err.localizedMessage ?: "Failed to query GitHub release."
+                            }
                         }
+                    )
+                } else {
+                    ghRelease = null
+                    if (serverResult.isFailure) {
+                        errMsg = serverResult.exceptionOrNull()?.localizedMessage ?: "Unable to contact server."
                     }
-                )
-            } else {
-                ghRelease = null
-                if (serverResult.isFailure) {
-                    errMsg = serverResult.exceptionOrNull()?.localizedMessage ?: "Unable to contact server."
                 }
-            }
 
-            latestGithub = ghRelease
-            latestCheckError = errMsg
-            lastCheckedMillis = System.currentTimeMillis()
-            val evaluated = AppUpdateChecker.evaluateAppUpdateStatus(
-                appConfig = effectiveCfg,
-                githubRelease = ghRelease,
-                checkedAtEpochMillis = lastCheckedMillis,
-                errorMessage = errMsg
-            )
-            controller.report = evaluated
-            controller.isChecking = false
-            if (allowStartupPrompt || forceOsNotify) {
-                maybeNotifyAndPrompt(evaluated, forceOsNotify = forceOsNotify)
+                latestGithub = ghRelease
+                latestCheckError = errMsg
+                lastCheckedMillis = System.currentTimeMillis()
+                val evaluated = AppUpdateChecker.evaluateAppUpdateStatus(
+                    appConfig = effectiveCfg,
+                    githubRelease = ghRelease,
+                    checkedAtEpochMillis = lastCheckedMillis,
+                    errorMessage = errMsg,
+                    checkedRepoSlug = repoSlug
+                )
+                controller.report = evaluated
+                controller.isChecking = false
+                if (allowStartupPrompt || forceOsNotify) {
+                    maybeNotifyAndPrompt(evaluated, forceOsNotify = forceOsNotify)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                if (activeCheckJob?.isActive != true) {
+                    controller.isChecking = false
+                }
             }
         }
     }
@@ -910,21 +1013,44 @@ fun rememberAppUpdateController(
         AppUpdateController(
             report = initialReport,
             triggerCheck = {
-                runCheck(showModalAfter = false, allowStartupPrompt = true, forceOsNotify = true)
+                runCheck(
+                    showModalAfter = false,
+                    allowStartupPrompt = true,
+                    forceOsNotify = true,
+                    restartIfRunning = true
+                )
             },
             openDialog = {
                 controller.showDetailsDialog = true
-                runCheck(showModalAfter = false, allowStartupPrompt = false, forceOsNotify = false)
+                runCheck(
+                    showModalAfter = false,
+                    allowStartupPrompt = false,
+                    forceOsNotify = false,
+                    restartIfRunning = false
+                )
             },
             closeDialog = { controller.showDetailsDialog = false }
         )
     }
 
-    // Create update notification channel eagerly & run automatic in-app update check on startup
+    // Create update notification channel eagerly, auto-sync build repo for Super Admin, & run startup check
     LaunchedEffect(Unit) {
         AppUpdateNotificationHelper.ensureChannel(context)
+        val builtInRepo = AppUpdateChecker.defaultGitHubRepo()
+        if (builtInRepo.isNotBlank()) {
+            repository.syncDefaultGitHubRepoIfUnset(builtInRepo)
+        }
         if (autoPromptOnStartup) {
-            runCheck(showModalAfter = false, allowStartupPrompt = true)
+            runCheck(showModalAfter = false, allowStartupPrompt = true, restartIfRunning = true)
+        }
+    }
+
+    // Periodic foreground check (every 10 minutes) so open sessions pick up newly published GitHub Releases
+    LaunchedEffect(autoPromptOnStartup) {
+        if (!autoPromptOnStartup) return@LaunchedEffect
+        while (true) {
+            delay(10 * 60 * 1000L)
+            runCheck(showModalAfter = false, allowStartupPrompt = true, restartIfRunning = false)
         }
     }
 
@@ -932,7 +1058,7 @@ fun rememberAppUpdateController(
     DisposableEffect(lifecycleOwner, autoPromptOnStartup) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME && autoPromptOnStartup) {
-                runCheck(showModalAfter = false, allowStartupPrompt = true)
+                runCheck(showModalAfter = false, allowStartupPrompt = true, restartIfRunning = false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -941,22 +1067,25 @@ fun rememberAppUpdateController(
 
     // React live when Super Admin publishes a new release in Firestore app_config/system
     LaunchedEffect(appConfig) {
-        if (!controller.isChecking) {
-            val evaluated = AppUpdateChecker.evaluateAppUpdateStatus(
-                appConfig = appConfig,
-                githubRelease = latestGithub,
-                checkedAtEpochMillis = lastCheckedMillis,
-                errorMessage = latestCheckError
-            )
-            controller.report = evaluated
-            maybeNotifyAndPrompt(evaluated)
-        }
+        val evaluated = AppUpdateChecker.evaluateAppUpdateStatus(
+            appConfig = appConfig,
+            githubRelease = latestGithub,
+            checkedAtEpochMillis = lastCheckedMillis,
+            errorMessage = latestCheckError
+        )
+        controller.report = evaluated
+        maybeNotifyAndPrompt(evaluated)
     }
 
-    LaunchedEffect(appConfig.githubRepo) {
+    // Re-query GitHub immediately whenever repoSlug or releaseUrl becomes available/changes from Firestore
+    LaunchedEffect(appConfig.githubRepo, appConfig.releaseUrl) {
         val repoSlug = AppUpdateChecker.resolveEffectiveGitHubRepo(appConfig)
         if (repoSlug.isNotBlank()) {
-            runCheck(showModalAfter = false, allowStartupPrompt = autoPromptOnStartup)
+            runCheck(
+                showModalAfter = false,
+                allowStartupPrompt = autoPromptOnStartup,
+                restartIfRunning = true
+            )
         }
     }
 

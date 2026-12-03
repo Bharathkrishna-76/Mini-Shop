@@ -1376,5 +1376,50 @@ class BillPulseRobolectricModuleTests {
         composeTestRule.onNodeWithTag("share_invite_text_button").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("copy_invite_button").performScrollTo().assertIsDisplayed()
     }
-}
 
+    @Test
+    fun `module 16 github releases json selector skips drafts and picks highest semver release with apk`() {
+        val releasesJson = org.json.JSONArray(
+            """
+            [
+              {
+                "tag_name": "v9.9.9",
+                "name": "Draft Release",
+                "draft": true,
+                "prerelease": false,
+                "html_url": "https://github.com/Bharathkrishna-76/BillPulse/releases/tag/v9.9.9",
+                "assets": []
+              },
+              {
+                "tag_name": "v1.0.2",
+                "name": "BillPulse v1.0.2",
+                "draft": false,
+                "prerelease": false,
+                "html_url": "https://github.com/Bharathkrishna-76/BillPulse/releases/tag/v1.0.2",
+                "assets": []
+              },
+              {
+                "tag_name": "v1.0.4",
+                "name": "BillPulse v1.0.4",
+                "draft": false,
+                "prerelease": true,
+                "body": "Bug fixes and instant updates",
+                "html_url": "https://github.com/Bharathkrishna-76/BillPulse/releases/tag/v1.0.4",
+                "assets": [
+                  {
+                    "browser_download_url": "https://github.com/Bharathkrishna-76/BillPulse/releases/download/v1.0.4/BillPulse-v1.0.4-debug.apk"
+                  }
+                ]
+              }
+            ]
+            """.trimIndent()
+        )
+        val best = AppUpdateChecker.selectNewestReleaseFromJsonArray(releasesJson)
+        org.junit.Assert.assertNotNull(best)
+        assertEquals("v1.0.4", best!!.tagName)
+        assertEquals(
+            "https://github.com/Bharathkrishna-76/BillPulse/releases/download/v1.0.4/BillPulse-v1.0.4-debug.apk",
+            best.apkDownloadUrl
+        )
+    }
+}

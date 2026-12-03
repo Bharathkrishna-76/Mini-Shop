@@ -11,6 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 
 enum class AppUpdateSeverity(val badgeLabel: String) {
     UP_TO_DATE("Up to Date"),
@@ -40,7 +41,8 @@ data class AppUpdateReport(
     val sourceLabel: String,
     val checkedAtEpochMillis: Long,
     val statusHeadline: String,
-    val statusDetail: String
+    val statusDetail: String,
+    val checkedRepoSlug: String = ""
 ) {
     fun latestVersionLabel(): String {
         val rawName = latestVersionName?.trim().orEmpty()
@@ -63,24 +65,55 @@ data class AppUpdateReport(
 object AppUpdateChecker {
 
     private val GITHUB_REPO_REGEX = Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+    private val GITHUB_URL_REPO_REGEX = Regex(
+        "^(?:https?://)?(?:www\\.)?github\\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+?)(?:\\.git)?(?:/.*|\\?.*|#.*)?$",
+        RegexOption.IGNORE_CASE
+    )
     private val SEMVER_REGEX = Regex("v?([0-9]+)(?:\\.([0-9]+))?(?:\\.([0-9]+))?")
+    private val ATOM_ENTRY_REGEX = Regex("<entry\\b[^>]*>(.*?)</entry>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val ATOM_LINK_REGEX = Regex("<link[^>]+href=\"([^\"]+/releases/tag/[^\"]+)\"", RegexOption.IGNORE_CASE)
+    private val ATOM_TITLE_REGEX = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
 
     fun installedVersionCode(): Int = BuildConfig.VERSION_CODE
 
     fun installedVersionName(): String = BuildConfig.VERSION_NAME
 
-    fun defaultGitHubRepo(): String = BuildConfig.DEFAULT_GITHUB_REPO.trim()
+    fun defaultGitHubRepo(): String = normalizeGitHubRepoSlug(BuildConfig.DEFAULT_GITHUB_REPO)
+
+    /**
+     * Normalizes either "owner/repo" or full GitHub URLs (e.g.
+     * "https://github.com/owner/repo", "https://github.com/owner/repo/releases/latest",
+     * "github.com/owner/repo.git") into canonical "owner/repo" format.
+     */
+    fun normalizeGitHubRepoSlug(raw: String): String {
+        val trimmed = raw.trim().trimEnd('/')
+        if (trimmed.isBlank()) return ""
+        val urlMatch = GITHUB_URL_REPO_REGEX.find(trimmed)
+        if (urlMatch != null) {
+            val owner = urlMatch.groupValues[1]
+            val repo = urlMatch.groupValues[2].removeSuffix(".git")
+            val candidate = "$owner/$repo"
+            return if (GITHUB_REPO_REGEX.matches(candidate)) candidate else ""
+        }
+        val stripped = trimmed.removeSuffix(".git")
+        return if (GITHUB_REPO_REGEX.matches(stripped)) stripped else ""
+    }
 
     fun resolveEffectiveGitHubRepo(appConfig: AppConfig): String {
-        val fromConfig = appConfig.githubRepo.trim()
-        if (fromConfig.isNotBlank() && isValidGitHubRepoSlug(fromConfig)) return fromConfig
+        val fromConfig = normalizeGitHubRepoSlug(appConfig.githubRepo)
+        if (fromConfig.isNotBlank()) return fromConfig
+        val fromReleaseUrl = normalizeGitHubRepoSlug(appConfig.releaseUrl)
+        if (fromReleaseUrl.isNotBlank()) return fromReleaseUrl
         val fromBuild = defaultGitHubRepo()
-        if (fromBuild.isNotBlank() && isValidGitHubRepoSlug(fromBuild)) return fromBuild
+        if (fromBuild.isNotBlank()) return fromBuild
         return ""
     }
 
     fun isValidGitHubRepoSlug(slug: String): Boolean =
         GITHUB_REPO_REGEX.matches(slug.trim())
+
+    fun isValidGitHubRepoInput(input: String): Boolean =
+        normalizeGitHubRepoSlug(input).isNotBlank()
 
     fun isValidHttpsUrl(url: String): Boolean {
         val trimmed = url.trim()
@@ -93,6 +126,11 @@ object AppUpdateChecker {
         val minor = match.groupValues[2].toIntOrNull() ?: 0
         val patch = match.groupValues[3].toIntOrNull() ?: 0
         return listOf(major, minor, patch)
+    }
+
+    fun deriveVersionCodeFromTag(rawVersion: String): Int? {
+        val semVer = parseSemVer(rawVersion) ?: return null
+        return (semVer[0] * 10000 + semVer[1] * 100 + semVer[2]).coerceAtLeast(1)
     }
 
     fun compareSemVer(left: List<Int>, right: List<Int>): Int {
@@ -110,7 +148,8 @@ object AppUpdateChecker {
         appConfig: AppConfig,
         githubRelease: GitHubReleaseSnapshot? = null,
         checkedAtEpochMillis: Long = System.currentTimeMillis(),
-        errorMessage: String? = null
+        errorMessage: String? = null,
+        checkedRepoSlug: String = resolveEffectiveGitHubRepo(appConfig)
     ): AppUpdateReport {
         if (!errorMessage.isNullOrBlank()) {
             return AppUpdateReport(
@@ -122,10 +161,11 @@ object AppUpdateChecker {
                 minimumVersionCode = appConfig.minimumVersionCode.coerceAtLeast(0),
                 releaseNotes = appConfig.releaseNotes.trim(),
                 downloadUrl = appConfig.releaseUrl.trim().takeIf { isValidHttpsUrl(it) },
-                sourceLabel = "Update Check",
+                sourceLabel = if (checkedRepoSlug.isNotBlank()) "GitHub ($checkedRepoSlug)" else "Update Check",
                 checkedAtEpochMillis = checkedAtEpochMillis,
                 statusHeadline = "Unable to check latest update",
-                statusDetail = errorMessage
+                statusDetail = errorMessage,
+                checkedRepoSlug = checkedRepoSlug
             )
         }
 
@@ -152,7 +192,8 @@ object AppUpdateChecker {
         val effectiveUrl = listOfNotNull(
             githubRelease?.apkDownloadUrl?.trim(),
             appConfig.releaseUrl.trim().takeIf { it.isNotBlank() },
-            githubRelease?.htmlUrl?.trim()
+            githubRelease?.htmlUrl?.trim(),
+            checkedRepoSlug.takeIf { it.isNotBlank() }?.let { "https://github.com/$it/releases/latest" }
         ).firstOrNull { isValidHttpsUrl(it) }
 
         val sourceLabel = when {
@@ -160,6 +201,7 @@ object AppUpdateChecker {
             githubRelease != null -> "GitHub Releases"
             appConfig.latestVersionCode > 0 || appConfig.latestVersionName.isNotBlank() || appConfig.minimumVersionCode > 0 ->
                 "Cloud Release Config"
+            checkedRepoSlug.isNotBlank() -> "GitHub ($checkedRepoSlug)"
             else -> "Installed Build"
         }
 
@@ -178,7 +220,8 @@ object AppUpdateChecker {
                 sourceLabel = sourceLabel,
                 checkedAtEpochMillis = checkedAtEpochMillis,
                 statusHeadline = "Required update pending ($targetLabel)",
-                statusDetail = "Installed v$installedVersionName (Build $installedVersionCode) is below minimum required Build $minRequired."
+                statusDetail = "Installed v$installedVersionName (Build $installedVersionCode) is below minimum required Build $minRequired.",
+                checkedRepoSlug = checkedRepoSlug
             )
         }
 
@@ -211,11 +254,17 @@ object AppUpdateChecker {
                 sourceLabel = sourceLabel,
                 checkedAtEpochMillis = checkedAtEpochMillis,
                 statusHeadline = "New update available: $latestDesc",
-                statusDetail = "Your app is on v$installedVersionName (Build $installedVersionCode)."
+                statusDetail = "Your app is on v$installedVersionName (Build $installedVersionCode).",
+                checkedRepoSlug = checkedRepoSlug
             )
         }
 
         if (effectiveLatestCode == null && effectiveLatestName.isNullOrBlank()) {
+            val detail = if (checkedRepoSlug.isBlank()) {
+                "No GitHub repo or Cloud Release Config linked yet. Super Admin can link owner/repo in Settings → Publish Release Info."
+            } else {
+                "No published GitHub Releases found yet in $checkedRepoSlug."
+            }
             return AppUpdateReport(
                 severity = AppUpdateSeverity.NOT_CONFIGURED,
                 installedVersionCode = installedVersionCode,
@@ -228,7 +277,8 @@ object AppUpdateChecker {
                 sourceLabel = sourceLabel,
                 checkedAtEpochMillis = checkedAtEpochMillis,
                 statusHeadline = "Running v$installedVersionName (Build $installedVersionCode)",
-                statusDetail = "No newer release has been published in Cloud Release Config yet."
+                statusDetail = detail,
+                checkedRepoSlug = checkedRepoSlug
             )
         }
 
@@ -252,7 +302,8 @@ object AppUpdateChecker {
             sourceLabel = sourceLabel,
             checkedAtEpochMillis = checkedAtEpochMillis,
             statusHeadline = "App is up to date (v$installedVersionName)",
-            statusDetail = "Latest verified release: $verifiedDesc."
+            statusDetail = "Latest verified release: $verifiedDesc.",
+            checkedRepoSlug = checkedRepoSlug
         )
     }
 
@@ -282,62 +333,216 @@ object AppUpdateChecker {
         )
     }
 
-    private fun queryGitHubEndpoint(endpointUrl: String): Pair<Int, String> {
+    /**
+     * Picks the highest-version published (non-draft) release from a GitHub `/releases` JSON array.
+     * Supports both regular releases and prereleases, preferring `.apk` asset releases on ties.
+     */
+    internal fun selectNewestReleaseFromJsonArray(arr: JSONArray): GitHubReleaseSnapshot? {
+        var best: GitHubReleaseSnapshot? = null
+        var bestSemVer: List<Int>? = null
+        var bestPrerelease = true
+
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            if (obj.optBoolean("draft", false)) continue
+            val snap = parseReleaseJson(obj)
+            if (snap.tagName.isBlank() && snap.title.isBlank()) continue
+            val semVer = parseSemVer(snap.tagName) ?: parseSemVer(snap.title)
+            val isPre = obj.optBoolean("prerelease", false)
+
+            if (best == null) {
+                best = snap
+                bestSemVer = semVer
+                bestPrerelease = isPre
+                continue
+            }
+
+            if (semVer != null && bestSemVer != null) {
+                val cmp = compareSemVer(semVer, bestSemVer)
+                val preferOnTie = cmp == 0 && (
+                    (bestPrerelease && !isPre) ||
+                        (best.apkDownloadUrl.isNullOrBlank() && !snap.apkDownloadUrl.isNullOrBlank())
+                    )
+                if (cmp > 0 || preferOnTie) {
+                    best = snap
+                    bestSemVer = semVer
+                    bestPrerelease = isPre
+                }
+            } else if (semVer != null && bestSemVer == null) {
+                best = snap
+                bestSemVer = semVer
+                bestPrerelease = isPre
+            }
+        }
+        return best
+    }
+
+    /**
+     * Parses GitHub's public `https://github.com/{owner}/{repo}/releases.atom` Atom feed.
+     * Works with ZERO GitHub REST API rate limits (immune to mobile carrier CGNAT HTTP 403).
+     */
+    internal fun parseAtomFeedLatestRelease(xml: String, repoSlug: String): GitHubReleaseSnapshot? {
+        if (xml.isBlank()) return null
+        var best: GitHubReleaseSnapshot? = null
+        var bestSemVer: List<Int>? = null
+
+        for (match in ATOM_ENTRY_REGEX.findAll(xml)) {
+            val entryXml = match.groupValues[1]
+            val linkHref = ATOM_LINK_REGEX.find(entryXml)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            if (linkHref.isBlank()) continue
+            val rawTag = linkHref.substringAfter("/releases/tag/", "").substringBefore("?").substringBefore("#")
+            if (rawTag.isBlank()) continue
+            val decodedTag = runCatching { URLDecoder.decode(rawTag, "UTF-8") }.getOrDefault(rawTag)
+            val rawTitle = ATOM_TITLE_REGEX.find(entryXml)?.groupValues?.getOrNull(1)
+                ?.replace(Regex("<[^>]+>"), "")
+                ?.trim()
+                ?.ifBlank { decodedTag }
+                ?: decodedTag
+
+            val htmlUrl = if (isValidHttpsUrl(linkHref)) {
+                linkHref
+            } else {
+                "https://github.com/$repoSlug/releases/tag/$decodedTag"
+            }
+
+            val candidate = GitHubReleaseSnapshot(
+                tagName = decodedTag,
+                title = rawTitle,
+                releaseNotes = "",
+                htmlUrl = htmlUrl,
+                apkDownloadUrl = null
+            )
+            val semVer = parseSemVer(decodedTag) ?: parseSemVer(rawTitle)
+
+            if (best == null) {
+                best = candidate
+                bestSemVer = semVer
+            } else if (semVer != null && (bestSemVer == null || compareSemVer(semVer, bestSemVer) > 0)) {
+                best = candidate
+                bestSemVer = semVer
+            }
+        }
+        return best
+    }
+
+    private fun queryEndpoint(
+        endpointUrl: String,
+        acceptHeader: String = "application/vnd.github+json",
+        followRedirects: Boolean = true
+    ): Triple<Int, String, String?> {
         var conn: HttpURLConnection? = null
         return try {
             val url = URL(endpointUrl)
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 8000
-                readTimeout = 8000
-                setRequestProperty("Accept", "application/vnd.github+json")
+                connectTimeout = 9000
+                readTimeout = 9000
+                instanceFollowRedirects = followRedirects
+                setRequestProperty("Accept", acceptHeader)
                 setRequestProperty("User-Agent", "BillPulse-Android/${BuildConfig.VERSION_NAME}")
             }
             val code = conn.responseCode
+            val location = conn.getHeaderField("Location")
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            code to body
+            Triple(code, body, location)
         } finally {
             conn?.disconnect()
         }
     }
 
+    private fun fetchLatestViaPublicWeb(cleanRepo: String): GitHubReleaseSnapshot? {
+        // Tier 2: Public Atom feed (no API rate limit, includes both regular releases & prereleases)
+        val atomResult = runCatching {
+            val (code, body, _) = queryEndpoint(
+                endpointUrl = "https://github.com/$cleanRepo/releases.atom",
+                acceptHeader = "application/atom+xml, application/xml, text/xml"
+            )
+            if (code in 200..299 && body.isNotBlank()) {
+                parseAtomFeedLatestRelease(body, cleanRepo)
+            } else null
+        }.getOrNull()
+        if (atomResult != null) return atomResult
+
+        // Tier 3: Public /releases/latest HTTP 302 redirect (no API rate limit)
+        return runCatching {
+            val (code, _, location) = queryEndpoint(
+                endpointUrl = "https://github.com/$cleanRepo/releases/latest",
+                acceptHeader = "text/html",
+                followRedirects = false
+            )
+            val loc = location?.trim().orEmpty()
+            if (code in 300..399 && loc.contains("/releases/tag/")) {
+                val rawTag = loc.substringAfter("/releases/tag/").substringBefore("?").substringBefore("#")
+                val tag = runCatching { URLDecoder.decode(rawTag, "UTF-8") }.getOrDefault(rawTag)
+                if (tag.isNotBlank()) {
+                    val fullUrl = if (isValidHttpsUrl(loc)) loc else "https://github.com/$cleanRepo/releases/tag/$tag"
+                    GitHubReleaseSnapshot(
+                        tagName = tag,
+                        title = "BillPulse $tag",
+                        releaseNotes = "",
+                        htmlUrl = fullUrl,
+                        apkDownloadUrl = null
+                    )
+                } else null
+            } else null
+        }.getOrNull()
+    }
+
     suspend fun fetchLatestGitHubRelease(repoSlug: String): Result<GitHubReleaseSnapshot?> =
         withContext(Dispatchers.IO) {
-            val cleanRepo = repoSlug.trim()
-            if (cleanRepo.isBlank()) return@withContext Result.success(null)
-            if (!isValidGitHubRepoSlug(cleanRepo)) {
-                return@withContext Result.failure(IllegalArgumentException("Invalid GitHub repo format. Use owner/repo."))
+            val trimmedInput = repoSlug.trim()
+            if (trimmedInput.isBlank()) return@withContext Result.success(null)
+            val cleanRepo = normalizeGitHubRepoSlug(trimmedInput)
+            if (cleanRepo.isBlank()) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Invalid GitHub repo format. Use owner/repo or https://github.com/owner/repo.")
+                )
             }
 
             try {
-                val (latestCode, latestBody) = queryGitHubEndpoint(
-                    "https://api.github.com/repos/$cleanRepo/releases/latest"
+                // Tier 1a: GitHub REST API /releases?per_page=10 (finds highest SemVer across regular & prereleases + direct .apk asset URL)
+                val (listCode, listBody, _) = queryEndpoint(
+                    "https://api.github.com/repos/$cleanRepo/releases?per_page=10"
                 )
-                if (latestCode in 200..299 && latestBody.isNotBlank()) {
-                    return@withContext Result.success(parseReleaseJson(JSONObject(latestBody)))
-                }
-
-                // Fallback to /releases list (catches prereleases or repos without a non-prerelease 'latest')
-                if (latestCode == HttpURLConnection.HTTP_NOT_FOUND) {
-                    val (listCode, listBody) = queryGitHubEndpoint(
-                        "https://api.github.com/repos/$cleanRepo/releases?per_page=5"
-                    )
-                    if (listCode in 200..299 && listBody.isNotBlank()) {
-                        val arr = JSONArray(listBody)
-                        for (i in 0 until arr.length()) {
-                            val obj = arr.optJSONObject(i) ?: continue
-                            if (!obj.optBoolean("draft", false)) {
-                                return@withContext Result.success(parseReleaseJson(obj))
-                            }
-                        }
+                if (listCode in 200..299 && listBody.isNotBlank()) {
+                    val best = selectNewestReleaseFromJsonArray(JSONArray(listBody))
+                    if (best != null) {
+                        return@withContext Result.success(best)
                     }
+                    // Empty array means repo exists publicly with no releases yet
                     return@withContext Result.success(null)
                 }
 
-                Result.failure(IllegalStateException("GitHub API returned HTTP $latestCode"))
+                // Tier 1b: Try /releases/latest if /releases list returned non-200
+                if (listCode != 403 && listCode != 429) {
+                    val (latestCode, latestBody, _) = queryEndpoint(
+                        "https://api.github.com/repos/$cleanRepo/releases/latest"
+                    )
+                    if (latestCode in 200..299 && latestBody.isNotBlank()) {
+                        return@withContext Result.success(parseReleaseJson(JSONObject(latestBody)))
+                    }
+                }
+
+                // Tier 2 & 3: Zero-rate-limit public GitHub web fallback (handles 403/429 mobile CGNAT rate limits!)
+                val webFallback = fetchLatestViaPublicWeb(cleanRepo)
+                if (webFallback != null) {
+                    return@withContext Result.success(webFallback)
+                }
+
+                if (listCode == HttpURLConnection.HTTP_NOT_FOUND) {
+                    return@withContext Result.success(null)
+                }
+
+                Result.failure(IllegalStateException("GitHub returned HTTP $listCode for $cleanRepo"))
             } catch (e: Exception) {
-                Result.failure(e)
+                // Even if api.github.com threw a transient network error, try public web fallback once
+                val webFallback = fetchLatestViaPublicWeb(cleanRepo)
+                if (webFallback != null) {
+                    Result.success(webFallback)
+                } else {
+                    Result.failure(e)
+                }
             }
         }
 

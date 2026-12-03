@@ -492,5 +492,61 @@ class BillPulseUnitTests {
         assertTrue(msg.contains("aarav.staff@gmail.com"))
         assertTrue(msg.contains("https://github.com/example/billpulse/releases/latest"))
     }
-}
 
+    @Test
+    fun `github repo normalization accepts owner-repo and full github urls and extracts from releaseUrl`() {
+        assertEquals("Bharathkrishna-76/BillPulse", AppUpdateChecker.normalizeGitHubRepoSlug("Bharathkrishna-76/BillPulse"))
+        assertEquals("Bharathkrishna-76/BillPulse", AppUpdateChecker.normalizeGitHubRepoSlug("https://github.com/Bharathkrishna-76/BillPulse"))
+        assertEquals("Bharathkrishna-76/BillPulse", AppUpdateChecker.normalizeGitHubRepoSlug("https://github.com/Bharathkrishna-76/BillPulse.git"))
+        assertEquals("Bharathkrishna-76/BillPulse", AppUpdateChecker.normalizeGitHubRepoSlug("https://github.com/Bharathkrishna-76/BillPulse/releases/latest"))
+        assertEquals("Bharathkrishna-76/BillPulse", AppUpdateChecker.normalizeGitHubRepoSlug("github.com/Bharathkrishna-76/BillPulse/"))
+        assertEquals("", AppUpdateChecker.normalizeGitHubRepoSlug("not-a-valid-repo"))
+
+        // Automatically extracts owner/repo from releaseUrl when githubRepo is blank
+        val resolved = AppUpdateChecker.resolveEffectiveGitHubRepo(
+            AppConfig(
+                githubRepo = "",
+                releaseUrl = "https://github.com/Bharathkrishna-76/BillPulse/releases/tag/v1.0.4"
+            )
+        )
+        assertEquals("Bharathkrishna-76/BillPulse", resolved)
+        assertEquals(10005, AppUpdateChecker.deriveVersionCodeFromTag("v1.0.5"))
+        assertEquals(20304, AppUpdateChecker.deriveVersionCodeFromTag("2.3.4"))
+    }
+
+    @Test
+    fun `github public releases atom feed parser finds highest semver tag without api rate limits`() {
+        val sampleAtom = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <title>BillPulse v1.0.2</title>
+                <link rel="alternate" type="text/html" href="https://github.com/Bharathkrishna-76/BillPulse/releases/tag/v1.0.2"/>
+              </entry>
+              <entry>
+                <title>BillPulse v1.0.5</title>
+                <link rel="alternate" type="text/html" href="https://github.com/Bharathkrishna-76/BillPulse/releases/tag/v1.0.5"/>
+              </entry>
+              <entry>
+                <title>BillPulse v1.0.3</title>
+                <link rel="alternate" type="text/html" href="https://github.com/Bharathkrishna-76/BillPulse/releases/tag/v1.0.3"/>
+              </entry>
+            </feed>
+        """.trimIndent()
+
+        val snap = AppUpdateChecker.parseAtomFeedLatestRelease(sampleAtom, "Bharathkrishna-76/BillPulse")
+        org.junit.Assert.assertNotNull(snap)
+        assertEquals("v1.0.5", snap!!.tagName)
+        assertEquals("https://github.com/Bharathkrishna-76/BillPulse/releases/tag/v1.0.5", snap.htmlUrl)
+
+        val evaluated = AppUpdateChecker.evaluateAppUpdateStatus(
+            installedVersionCode = 10002,
+            installedVersionName = "1.0.2",
+            appConfig = AppConfig(githubRepo = "Bharathkrishna-76/BillPulse"),
+            githubRelease = snap
+        )
+        assertEquals(AppUpdateSeverity.UPDATE_AVAILABLE, evaluated.severity)
+        assertEquals("v1.0.5", evaluated.latestVersionName)
+        assertEquals("Bharathkrishna-76/BillPulse", evaluated.checkedRepoSlug)
+    }
+}

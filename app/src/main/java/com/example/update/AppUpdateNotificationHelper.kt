@@ -132,6 +132,7 @@ object AppUpdateNotificationHelper {
                 .setContentText("Installed v${report.installedVersionName} → New ${report.latestVersionLabel()}")
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
                 .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent)
