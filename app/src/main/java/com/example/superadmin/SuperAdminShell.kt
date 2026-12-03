@@ -34,7 +34,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -61,10 +63,12 @@ import com.example.product.ProductMasterScreen
 import com.example.profile.ProfileScreen
 import com.example.reports.ReportsScreen
 import com.example.settings.SettingsScreen
+import com.example.share.InviteShareApkDialog
 import com.example.shop.ShopManagementScreen
 import com.example.theme.ThemeViewModel
 import com.example.theme.UserSettingsState
 import com.example.update.AppUpdateDetailsDialog
+import com.example.update.AppUpdateNotificationBanner
 import com.example.update.AppUpdateSeverity
 import com.example.update.rememberAppUpdateController
 import com.example.worker.WorkerManagementScreen
@@ -133,6 +137,8 @@ fun SuperAdminShell(
         autoPromptOnStartup = true
     )
 
+    var showInviteShareApk by remember { mutableStateOf(false) }
+
     if (updateController.showDetailsDialog) {
         AppUpdateDetailsDialog(
             report = updateController.report,
@@ -140,6 +146,15 @@ fun SuperAdminShell(
             onCheckNow = updateController::checkNow,
             onDismiss = updateController::dismissDetails,
             isMandatory = updateController.report.severity == AppUpdateSeverity.REQUIRED_UPDATE
+        )
+    }
+
+    if (showInviteShareApk) {
+        InviteShareApkDialog(
+            businessName = workspace.businessName,
+            downloadUrl = updateController.report.downloadUrl,
+            allowAdminInviteRole = true,
+            onDismiss = { showInviteShareApk = false }
         )
     }
 
@@ -295,14 +310,29 @@ fun SuperAdminShell(
                     }
                 }
 
-                NavHost(
-                    navController = navController,
-                    startDestination = SuperAdminDest.Dashboard,
+                Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
                         .windowInsetsPadding(navHostBottomInsets)
                 ) {
+                    val rep = updateController.report
+                    if (rep.severity == AppUpdateSeverity.UPDATE_AVAILABLE ||
+                        rep.severity == AppUpdateSeverity.REQUIRED_UPDATE
+                    ) {
+                        AppUpdateNotificationBanner(
+                            report = rep,
+                            onOpenDetails = updateController::openDetails,
+                            modifier = Modifier
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                    NavHost(
+                        navController = navController,
+                        startDestination = SuperAdminDest.Dashboard,
+                        modifier = Modifier.weight(1f)
+                    ) {
                     composable<SuperAdminDest.Dashboard> {
                         SuperAdminDashboardScreen(
                             workspace = workspace,
@@ -323,7 +353,8 @@ fun SuperAdminShell(
                             updateReport = updateController.report,
                             isCheckingUpdate = updateController.isChecking,
                             onCheckUpdate = updateController::checkNow,
-                            onOpenUpdateDetails = updateController::openDetails
+                            onOpenUpdateDetails = updateController::openDetails,
+                            onOpenInviteShareApk = { showInviteShareApk = true }
                         )
                     }
                     composable<SuperAdminDest.Admins> {
@@ -452,8 +483,12 @@ fun SuperAdminShell(
                             onCheckUpdate = updateController::checkNow,
                             isSuperAdmin = true,
                             onPublishReleaseInfo = superVm::publishAppRelease,
-                            onResetWorkspaceData = superVm::resetWorkspaceData
+                            onResetWorkspaceData = superVm::resetWorkspaceData,
+                            showInviteShareApk = true,
+                            inviteBusinessName = workspace.businessName,
+                            inviteDownloadUrl = updateController.report.downloadUrl
                         )
+                    }
                     }
                 }
             }

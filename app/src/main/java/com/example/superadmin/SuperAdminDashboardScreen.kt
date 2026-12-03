@@ -63,6 +63,7 @@ import com.example.firebase.SaleRecord
 import com.example.firebase.Shop
 import com.example.firebase.Worker
 import com.example.firebase.Workspace
+import com.example.share.InviteShareApkCard
 import com.example.theme.LocalBillPulseColors
 import com.example.theme.MonoFontFamily
 import com.example.ui.components.EmptyStateBanner
@@ -107,7 +108,8 @@ fun SuperAdminDashboardScreen(
     updateReport: AppUpdateReport? = null,
     isCheckingUpdate: Boolean = false,
     onCheckUpdate: () -> Unit = {},
-    onOpenUpdateDetails: () -> Unit = {}
+    onOpenUpdateDetails: () -> Unit = {},
+    onOpenInviteShareApk: (() -> Unit)? = null
 ) {
     val customColors = LocalBillPulseColors.current
     val effectiveUpdateReport = updateReport ?: remember(appConfig) {
@@ -488,6 +490,16 @@ fun SuperAdminDashboardScreen(
                         onCheckNow = onCheckUpdate,
                         onOpenDetails = onOpenUpdateDetails
                     )
+                }
+
+                if (onOpenInviteShareApk != null) {
+                    item {
+                        InviteShareApkCard(
+                            businessName = workspace.businessName,
+                            downloadUrl = effectiveUpdateReport.downloadUrl,
+                            onOpenInviteDialog = onOpenInviteShareApk
+                        )
+                    }
                 }
 
                 item { Spacer(Modifier.height(8.dp)) }

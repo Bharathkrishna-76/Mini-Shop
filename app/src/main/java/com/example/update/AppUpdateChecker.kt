@@ -7,6 +7,7 @@ import com.example.BuildConfig
 import com.example.firebase.AppConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -40,7 +41,24 @@ data class AppUpdateReport(
     val checkedAtEpochMillis: Long,
     val statusHeadline: String,
     val statusDetail: String
-)
+) {
+    fun latestVersionLabel(): String {
+        val rawName = latestVersionName?.trim().orEmpty()
+        val formattedName = when {
+            rawName.isBlank() -> ""
+            rawName.startsWith("v", ignoreCase = true) -> rawName
+            else -> "v$rawName"
+        }
+        val code = latestVersionCode?.takeIf { it > 0 }
+        return buildString {
+            if (formattedName.isNotBlank()) append(formattedName)
+            if (code != null) {
+                if (isNotEmpty()) append(" ")
+                append("(Build $code)")
+            }
+        }.ifBlank { "New Release" }
+    }
+}
 
 object AppUpdateChecker {
 
@@ -50,6 +68,16 @@ object AppUpdateChecker {
     fun installedVersionCode(): Int = BuildConfig.VERSION_CODE
 
     fun installedVersionName(): String = BuildConfig.VERSION_NAME
+
+    fun defaultGitHubRepo(): String = BuildConfig.DEFAULT_GITHUB_REPO.trim()
+
+    fun resolveEffectiveGitHubRepo(appConfig: AppConfig): String {
+        val fromConfig = appConfig.githubRepo.trim()
+        if (fromConfig.isNotBlank() && isValidGitHubRepoSlug(fromConfig)) return fromConfig
+        val fromBuild = defaultGitHubRepo()
+        if (fromBuild.isNotBlank() && isValidGitHubRepoSlug(fromBuild)) return fromBuild
+        return ""
+    }
 
     fun isValidGitHubRepoSlug(slug: String): Boolean =
         GITHUB_REPO_REGEX.matches(slug.trim())
@@ -228,6 +256,52 @@ object AppUpdateChecker {
         )
     }
 
+    private fun parseReleaseJson(json: JSONObject): GitHubReleaseSnapshot {
+        val tagName = json.optString("tag_name", "")
+        val title = json.optString("name", tagName)
+        val body = json.optString("body", "")
+        val htmlUrl = json.optString("html_url", "")
+        var apkUrl: String? = null
+        val assets = json.optJSONArray("assets")
+        if (assets != null) {
+            for (i in 0 until assets.length()) {
+                val asset = assets.optJSONObject(i) ?: continue
+                val candidate = asset.optString("browser_download_url", "")
+                if (candidate.endsWith(".apk", ignoreCase = true) && isValidHttpsUrl(candidate)) {
+                    apkUrl = candidate
+                    break
+                }
+            }
+        }
+        return GitHubReleaseSnapshot(
+            tagName = tagName,
+            title = title,
+            releaseNotes = body.take(800),
+            htmlUrl = htmlUrl,
+            apkDownloadUrl = apkUrl
+        )
+    }
+
+    private fun queryGitHubEndpoint(endpointUrl: String): Pair<Int, String> {
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL(endpointUrl)
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "BillPulse-Android/${BuildConfig.VERSION_NAME}")
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            code to body
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     suspend fun fetchLatestGitHubRelease(repoSlug: String): Result<GitHubReleaseSnapshot?> =
         withContext(Dispatchers.IO) {
             val cleanRepo = repoSlug.trim()
@@ -236,54 +310,34 @@ object AppUpdateChecker {
                 return@withContext Result.failure(IllegalArgumentException("Invalid GitHub repo format. Use owner/repo."))
             }
 
-            var conn: HttpURLConnection? = null
             try {
-                val url = URL("https://api.github.com/repos/$cleanRepo/releases/latest")
-                conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 8000
-                    readTimeout = 8000
-                    setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("User-Agent", "BillPulse-Android/${BuildConfig.VERSION_NAME}")
+                val (latestCode, latestBody) = queryGitHubEndpoint(
+                    "https://api.github.com/repos/$cleanRepo/releases/latest"
+                )
+                if (latestCode in 200..299 && latestBody.isNotBlank()) {
+                    return@withContext Result.success(parseReleaseJson(JSONObject(latestBody)))
                 }
-                val code = conn.responseCode
-                if (code == HttpURLConnection.HTTP_NOT_FOUND) {
-                    return@withContext Result.success(null)
-                }
-                if (code !in 200..299) {
-                    return@withContext Result.failure(IllegalStateException("GitHub API returned HTTP $code"))
-                }
-                val rawBody = conn.inputStream.bufferedReader().use { it.readText() }
-                val json = JSONObject(rawBody)
-                val tagName = json.optString("tag_name", "")
-                val title = json.optString("name", tagName)
-                val body = json.optString("body", "")
-                val htmlUrl = json.optString("html_url", "")
-                var apkUrl: String? = null
-                val assets = json.optJSONArray("assets")
-                if (assets != null) {
-                    for (i in 0 until assets.length()) {
-                        val asset = assets.optJSONObject(i) ?: continue
-                        val candidate = asset.optString("browser_download_url", "")
-                        if (candidate.endsWith(".apk", ignoreCase = true) && isValidHttpsUrl(candidate)) {
-                            apkUrl = candidate
-                            break
+
+                // Fallback to /releases list (catches prereleases or repos without a non-prerelease 'latest')
+                if (latestCode == HttpURLConnection.HTTP_NOT_FOUND) {
+                    val (listCode, listBody) = queryGitHubEndpoint(
+                        "https://api.github.com/repos/$cleanRepo/releases?per_page=5"
+                    )
+                    if (listCode in 200..299 && listBody.isNotBlank()) {
+                        val arr = JSONArray(listBody)
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            if (!obj.optBoolean("draft", false)) {
+                                return@withContext Result.success(parseReleaseJson(obj))
+                            }
                         }
                     }
+                    return@withContext Result.success(null)
                 }
-                Result.success(
-                    GitHubReleaseSnapshot(
-                        tagName = tagName,
-                        title = title,
-                        releaseNotes = body.take(800),
-                        htmlUrl = htmlUrl,
-                        apkDownloadUrl = apkUrl
-                    )
-                )
+
+                Result.failure(IllegalStateException("GitHub API returned HTTP $latestCode"))
             } catch (e: Exception) {
                 Result.failure(e)
-            } finally {
-                conn?.disconnect()
             }
         }
 

@@ -25,8 +25,10 @@ import com.example.reports.buildReportRows
 import com.example.reports.buildSalesCsv
 import com.example.reports.csvEscape
 import com.example.reports.filterSalesForReport
+import com.example.share.ApkShareHelper
 import com.example.ui.components.Formatters
 import com.example.update.AppUpdateChecker
+import com.example.update.AppUpdateNotificationHelper
 import com.example.update.AppUpdateSeverity
 import com.example.update.GitHubReleaseSnapshot
 import java.io.ByteArrayInputStream
@@ -449,6 +451,46 @@ class BillPulseUnitTests {
         val sheet2 = entries["xl/worksheets/sheet2.xml"].orEmpty()
         assertTrue(sheet2.contains("BP-20261202-1001"))
         assertTrue(sheet2.contains("Haircut &amp; Styling &lt;VIP&gt;"))
+    }
+
+    @Test
+    fun `update notification content and version label format installed vs latest cleanly`() {
+        val report = AppUpdateChecker.evaluateAppUpdateStatus(
+            installedVersionCode = 10002,
+            installedVersionName = "1.0.2",
+            appConfig = AppConfig(
+                latestVersionCode = 10005,
+                latestVersionName = "1.0.5",
+                releaseNotes = "Added Admin APK sharing and instant update alerts",
+                releaseUrl = "https://github.com/example/billpulse/releases/v1.0.5"
+            )
+        )
+        assertEquals(AppUpdateSeverity.UPDATE_AVAILABLE, report.severity)
+        assertEquals("v1.0.5 (Build 10005)", report.latestVersionLabel())
+
+        val (title, body) = AppUpdateNotificationHelper.buildNotificationContent(report)
+        assertTrue(title.contains("v1.0.5"))
+        assertTrue(body.contains("v1.0.2"))
+        assertTrue(body.contains("v1.0.5"))
+        assertTrue(body.contains("Admin APK sharing"))
+    }
+
+    @Test
+    fun `admin invite message includes business name, authorized gmail, version, and release link`() {
+        val msg = ApkShareHelper.buildInviteMessage(
+            businessName = "Sharma Retail",
+            inviteeName = "Aarav",
+            inviteeEmail = "aarav.staff@gmail.com",
+            roleLabel = "Worker",
+            downloadUrl = "https://github.com/example/billpulse/releases/latest",
+            versionName = "1.0.5",
+            versionCode = 10005
+        )
+        assertTrue(msg.contains("Hi Aarav,"))
+        assertTrue(msg.contains("Sharma Retail"))
+        assertTrue(msg.contains("v1.0.5 (Build 10005)"))
+        assertTrue(msg.contains("aarav.staff@gmail.com"))
+        assertTrue(msg.contains("https://github.com/example/billpulse/releases/latest"))
     }
 }
 

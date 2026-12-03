@@ -1,19 +1,28 @@
 package com.example.update
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -23,20 +32,24 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.NewReleases
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -44,8 +57,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import com.example.firebase.BillPulseRepository
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -58,11 +69,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.firebase.AppConfig
+import com.example.firebase.BillPulseRepository
 import com.example.theme.BillPulseColors
 import com.example.theme.LocalBillPulseColors
 import com.example.ui.components.GlassCard
 import com.example.ui.components.StatusPill
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -78,6 +94,97 @@ private fun severityVisuals(
     AppUpdateSeverity.REQUIRED_UPDATE -> error to Icons.Filled.Warning
     AppUpdateSeverity.NOT_CONFIGURED -> primary to Icons.Filled.NewReleases
     AppUpdateSeverity.ERROR -> error to Icons.Filled.Warning
+}
+
+/**
+ * Persistent top in-app update notification strip displayed whenever a newer APK release is found.
+ * Guarantees users immediately see both the installed and latest update versions even if OS
+ * notifications are muted.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AppUpdateNotificationBanner(
+    report: AppUpdateReport,
+    onOpenDetails: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isUpdate = report.severity == AppUpdateSeverity.UPDATE_AVAILABLE ||
+        report.severity == AppUpdateSeverity.REQUIRED_UPDATE
+    if (!isUpdate) return
+
+    val context = LocalContext.current
+    val customColors = LocalBillPulseColors.current
+    val isRequired = report.severity == AppUpdateSeverity.REQUIRED_UPDATE
+    val bgColor = if (isRequired) {
+        MaterialTheme.colorScheme.errorContainer
+    } else {
+        customColors.warning.copy(alpha = 0.18f)
+    }
+    val accentColor = if (isRequired) MaterialTheme.colorScheme.error else customColors.warning
+    val textColor = if (isRequired) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
+
+    Surface(
+        onClick = onOpenDetails,
+        color = bgColor,
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("in_app_update_notification_banner")
+    ) {
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f, fill = false)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.NotificationsActive,
+                    contentDescription = "Update notification",
+                    tint = accentColor,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Column {
+                    Text(
+                        text = if (isRequired) {
+                            "Required Update: ${report.latestVersionLabel()}"
+                        } else {
+                            "Update Available: ${report.latestVersionLabel()}"
+                        },
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = textColor
+                    )
+                    Text(
+                        text = "Installed v${report.installedVersionName} (Build ${report.installedVersionCode}) → New ${report.latestVersionLabel()}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = textColor.copy(alpha = 0.85f)
+                    )
+                }
+            }
+            val url = report.downloadUrl
+            Button(
+                onClick = {
+                    if (!url.isNullOrBlank()) {
+                        AppUpdateChecker.openSafeHttpsUrl(context, url)
+                    } else {
+                        onOpenDetails()
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("banner_download_update_button")
+            ) {
+                Text(if (!url.isNullOrBlank()) "Update" else "View")
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -96,6 +203,8 @@ fun AppUpdateStatusBannerCard(
         MaterialTheme.colorScheme.primary,
         MaterialTheme.colorScheme.error
     )
+    val hasNewer = report.severity == AppUpdateSeverity.UPDATE_AVAILABLE ||
+        report.severity == AppUpdateSeverity.REQUIRED_UPDATE
 
     GlassCard(
         onClick = onOpenDetails,
@@ -142,14 +251,24 @@ fun AppUpdateStatusBannerCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "Installed v${report.installedVersionName} (Build ${report.installedVersionCode})",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Column(
                     modifier = Modifier
                         .align(Alignment.CenterVertically)
                         .weight(1f, fill = false)
-                )
+                ) {
+                    Text(
+                        text = "Installed: v${report.installedVersionName} (Build ${report.installedVersionCode})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (hasNewer || !report.latestVersionName.isNullOrBlank() || report.latestVersionCode != null) {
+                        Text(
+                            text = "Latest: ${report.latestVersionLabel()}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (hasNewer) accent else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
                 OutlinedButton(
                     onClick = onCheckNow,
                     enabled = !isChecking,
@@ -665,11 +784,14 @@ fun rememberAppUpdateController(
     appConfig: AppConfig,
     autoPromptOnStartup: Boolean = false
 ): AppUpdateController {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var latestGithub by remember { mutableStateOf<GitHubReleaseSnapshot?>(null) }
     var latestCheckError by remember { mutableStateOf<String?>(null) }
     var lastCheckedMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     var startupPromptedKey by remember { mutableStateOf<String?>(null) }
+    var notificationPermissionRequested by remember { mutableStateOf(false) }
 
     val initialReport = remember {
         AppUpdateChecker.evaluateAppUpdateStatus(
@@ -681,12 +803,50 @@ fun rememberAppUpdateController(
 
     lateinit var controller: AppUpdateController
 
-    fun maybePromptOnStartup(evaluated: AppUpdateReport) {
-        if (!autoPromptOnStartup) return
-        val shouldAutoPrompt = evaluated.severity == AppUpdateSeverity.UPDATE_AVAILABLE ||
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            AppUpdateNotificationHelper.notifyUpdateIfNeeded(
+                context = context,
+                report = controller.report,
+                forceNotify = true
+            )
+        }
+    }
+
+    fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !notificationPermissionRequested &&
+            !AppUpdateNotificationHelper.hasNotificationPermission(context)
+        ) {
+            notificationPermissionRequested = true
+            try {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } catch (_: Throwable) {
+                // Safe no-op in non-activity test hosts
+            }
+        }
+    }
+
+    fun maybeNotifyAndPrompt(evaluated: AppUpdateReport, forceOsNotify: Boolean = false) {
+        val isUpdate = evaluated.severity == AppUpdateSeverity.UPDATE_AVAILABLE ||
             evaluated.severity == AppUpdateSeverity.REQUIRED_UPDATE
-        if (shouldAutoPrompt) {
-            val key = "${evaluated.severity.name}:${evaluated.latestVersionCode}:${evaluated.latestVersionName}"
+        if (!isUpdate) return
+
+        // Always deliver a real Android system notification when a new release is detected
+        if (AppUpdateNotificationHelper.hasNotificationPermission(context)) {
+            AppUpdateNotificationHelper.notifyUpdateIfNeeded(
+                context = context,
+                report = evaluated,
+                forceNotify = forceOsNotify
+            )
+        } else {
+            requestNotificationPermissionIfNeeded()
+        }
+
+        if (autoPromptOnStartup) {
+            val key = AppUpdateNotificationHelper.versionKey(evaluated)
             if (startupPromptedKey != key) {
                 startupPromptedKey = key
                 controller.showDetailsDialog = true
@@ -694,7 +854,11 @@ fun rememberAppUpdateController(
         }
     }
 
-    fun runCheck(showModalAfter: Boolean = false, allowStartupPrompt: Boolean = false) {
+    fun runCheck(
+        showModalAfter: Boolean = false,
+        allowStartupPrompt: Boolean = false,
+        forceOsNotify: Boolean = false
+    ) {
         if (controller.isChecking) return
         controller.isChecking = true
         if (showModalAfter) {
@@ -706,12 +870,17 @@ fun rememberAppUpdateController(
             var ghRelease: GitHubReleaseSnapshot? = latestGithub
             var errMsg: String? = null
 
-            val repoSlug = effectiveCfg.githubRepo.trim()
+            val repoSlug = AppUpdateChecker.resolveEffectiveGitHubRepo(effectiveCfg)
             if (repoSlug.isNotBlank()) {
                 val ghResult = AppUpdateChecker.fetchLatestGitHubRelease(repoSlug)
                 ghResult.fold(
                     onSuccess = { snap -> ghRelease = snap },
-                    onFailure = { err -> errMsg = err.localizedMessage ?: "Failed to query GitHub release." }
+                    onFailure = { err ->
+                        // Only surface GitHub error if Firestore Cloud Release Config also has no version info
+                        if (effectiveCfg.latestVersionCode <= 0 && effectiveCfg.latestVersionName.isBlank()) {
+                            errMsg = err.localizedMessage ?: "Failed to query GitHub release."
+                        }
+                    }
                 )
             } else {
                 ghRelease = null
@@ -731,8 +900,8 @@ fun rememberAppUpdateController(
             )
             controller.report = evaluated
             controller.isChecking = false
-            if (allowStartupPrompt) {
-                maybePromptOnStartup(evaluated)
+            if (allowStartupPrompt || forceOsNotify) {
+                maybeNotifyAndPrompt(evaluated, forceOsNotify = forceOsNotify)
             }
         }
     }
@@ -740,22 +909,37 @@ fun rememberAppUpdateController(
     controller = remember {
         AppUpdateController(
             report = initialReport,
-            triggerCheck = { runCheck(showModalAfter = false) },
+            triggerCheck = {
+                runCheck(showModalAfter = false, allowStartupPrompt = true, forceOsNotify = true)
+            },
             openDialog = {
                 controller.showDetailsDialog = true
-                runCheck(showModalAfter = false)
+                runCheck(showModalAfter = false, allowStartupPrompt = false, forceOsNotify = false)
             },
             closeDialog = { controller.showDetailsDialog = false }
         )
     }
 
-    // Automatic in-app update check on startup
+    // Create update notification channel eagerly & run automatic in-app update check on startup
     LaunchedEffect(Unit) {
+        AppUpdateNotificationHelper.ensureChannel(context)
         if (autoPromptOnStartup) {
             runCheck(showModalAfter = false, allowStartupPrompt = true)
         }
     }
 
+    // Re-check for new APK releases whenever app returns to foreground
+    DisposableEffect(lifecycleOwner, autoPromptOnStartup) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && autoPromptOnStartup) {
+                runCheck(showModalAfter = false, allowStartupPrompt = true)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // React live when Super Admin publishes a new release in Firestore app_config/system
     LaunchedEffect(appConfig) {
         if (!controller.isChecking) {
             val evaluated = AppUpdateChecker.evaluateAppUpdateStatus(
@@ -765,13 +949,13 @@ fun rememberAppUpdateController(
                 errorMessage = latestCheckError
             )
             controller.report = evaluated
-            maybePromptOnStartup(evaluated)
+            maybeNotifyAndPrompt(evaluated)
         }
     }
 
     LaunchedEffect(appConfig.githubRepo) {
-        val repoSlug = appConfig.githubRepo.trim()
-        if (repoSlug.isNotBlank() && AppUpdateChecker.isValidGitHubRepoSlug(repoSlug)) {
+        val repoSlug = AppUpdateChecker.resolveEffectiveGitHubRepo(appConfig)
+        if (repoSlug.isNotBlank()) {
             runCheck(showModalAfter = false, allowStartupPrompt = autoPromptOnStartup)
         }
     }

@@ -55,6 +55,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -274,6 +275,13 @@ fun SplashScreen(onFinished: () -> Unit) {
                             )
                     )
                 }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "v${BuildConfig.VERSION_NAME} • Build ${BuildConfig.VERSION_CODE}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.62f),
+                    modifier = Modifier.testTag("splash_version_label")
+                )
             }
         }
     }

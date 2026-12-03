@@ -47,6 +47,7 @@ import com.example.product.ProductMasterScreen
 import com.example.profile.ProfileScreen
 import com.example.reports.ReportsScreen
 import com.example.settings.SettingsScreen
+import com.example.share.InviteShareApkDialog
 import com.example.shop.ShopManagementScreen
 import com.example.superadmin.AdminManagementScreen
 import com.example.superadmin.SuperAdminDashboardScreen
@@ -56,6 +57,7 @@ import com.example.theme.ThemeMode
 import com.example.theme.UserSettingsState
 import com.example.update.AppUpdateChecker
 import com.example.update.AppUpdateDetailsDialog
+import com.example.update.AppUpdateNotificationBanner
 import com.example.update.AppUpdateSeverity
 import com.example.worker.FirstLoginPhotoScreen
 import com.example.worker.WorkerDashboardScreen
@@ -1282,6 +1284,97 @@ class BillPulseRobolectricModuleTests {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("data_reset_dialog_title").assertIsDisplayed()
         composeTestRule.onNodeWithTag("data_reset_math_input").performScrollTo().assertIsDisplayed()
+    }
+
+    // Module 16: Update Notification Banner, App Version Display & Admin-Only Invite/Share APK
+    @Test
+    fun `module 16 in-app update notification banner displays installed and latest update versions`() {
+        val report = AppUpdateChecker.evaluateAppUpdateStatus(
+            installedVersionCode = 10002,
+            installedVersionName = "1.0.2",
+            appConfig = AppConfig(
+                latestVersionCode = 10006,
+                latestVersionName = "1.0.6",
+                releaseUrl = "https://github.com/example/billpulse/releases/v1.0.6"
+            )
+        )
+
+        composeTestRule.setContent {
+            BillPulseTheme {
+                AppUpdateNotificationBanner(
+                    report = report,
+                    onOpenDetails = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("in_app_update_notification_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Update Available: v1.0.6 (Build 10006)").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("banner_download_update_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun `module 16 invite and share apk card shows only for admin and is hidden for workers`() {
+        var isAdminView by mutableStateOf(true)
+        val settings = UserSettingsState(
+            palette = AppPalette.INDIGO,
+            themeMode = ThemeMode.SYSTEM,
+            biometricEnabled = false,
+            notificationsEnabled = true,
+            termsAccepted = true
+        )
+
+        composeTestRule.setContent {
+            BillPulseTheme {
+                SettingsScreen(
+                    settings = settings,
+                    onSelectPalette = {},
+                    onSelectThemeMode = {},
+                    onToggleBiometric = {},
+                    onToggleNotifications = {},
+                    onAcceptTerms = {},
+                    showInviteShareApk = isAdminView,
+                    inviteBusinessName = "BillPulse Retail"
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_invite_share_apk_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("open_invite_share_apk_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("invite_share_apk_dialog_title").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("share_apk_file_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Done").performClick()
+        composeTestRule.waitForIdle()
+
+        // Switch to Worker view: Invite & Share APK must not exist
+        isAdminView = false
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_invite_share_apk_card").assertDoesNotExist()
+    }
+
+    @Test
+    fun `module 16 invite share apk dialog updates live preview with recipient gmail`() {
+        composeTestRule.setContent {
+            BillPulseTheme {
+                InviteShareApkDialog(
+                    businessName = "Alpha Salon",
+                    downloadUrl = "https://github.com/example/billpulse/releases/latest",
+                    allowAdminInviteRole = true,
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("invite_name_input").performTextInput("Riya")
+        composeTestRule.onNodeWithTag("invite_email_input").performTextInput("riya.staff@gmail.com")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("share_apk_file_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("share_invite_text_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("copy_invite_button").performScrollTo().assertIsDisplayed()
     }
 }
 

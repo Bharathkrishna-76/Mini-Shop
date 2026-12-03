@@ -94,6 +94,7 @@ import com.example.product.ProductMasterScreen
 import com.example.profile.ProfileScreen
 import com.example.reports.ReportsScreen
 import com.example.settings.SettingsScreen
+import com.example.share.InviteShareApkDialog
 import com.example.shop.ShopManagementScreen
 import com.example.superadmin.SuperAdminShell
 import com.example.theme.BillPulseTheme
@@ -101,6 +102,7 @@ import com.example.theme.ThemePreferences
 import com.example.theme.ThemeViewModel
 import com.example.theme.UserSettingsState
 import com.example.update.AppUpdateDetailsDialog
+import com.example.update.AppUpdateNotificationBanner
 import com.example.update.AppUpdateSeverity
 import com.example.update.rememberAppUpdateController
 import com.example.worker.FirstLoginPhotoScreen
@@ -456,6 +458,8 @@ private fun AdminShell(
         }
     }
 
+    var showInviteShareApk by remember { mutableStateOf(false) }
+
     if (updateController.showDetailsDialog) {
         AppUpdateDetailsDialog(
             report = updateController.report,
@@ -463,6 +467,15 @@ private fun AdminShell(
             onCheckNow = updateController::checkNow,
             onDismiss = updateController::dismissDetails,
             isMandatory = updateController.report.severity == AppUpdateSeverity.REQUIRED_UPDATE
+        )
+    }
+
+    if (showInviteShareApk) {
+        InviteShareApkDialog(
+            businessName = workspace.businessName,
+            downloadUrl = updateController.report.downloadUrl,
+            allowAdminInviteRole = false,
+            onDismiss = { showInviteShareApk = false }
         )
     }
 
@@ -618,14 +631,29 @@ private fun AdminShell(
                     }
                 }
 
-                NavHost(
-                    navController = navController,
-                    startDestination = AdminDest.Dashboard,
+                Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
                         .windowInsetsPadding(navHostBottomInsets)
                 ) {
+                    val rep = updateController.report
+                    if (rep.severity == AppUpdateSeverity.UPDATE_AVAILABLE ||
+                        rep.severity == AppUpdateSeverity.REQUIRED_UPDATE
+                    ) {
+                        AppUpdateNotificationBanner(
+                            report = rep,
+                            onOpenDetails = updateController::openDetails,
+                            modifier = Modifier
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                    NavHost(
+                        navController = navController,
+                        startDestination = AdminDest.Dashboard,
+                        modifier = Modifier.weight(1f)
+                    ) {
                     composable<AdminDest.Dashboard> {
                         AdminDashboardScreen(
                             workspace = workspace,
@@ -643,7 +671,8 @@ private fun AdminShell(
                             updateReport = updateController.report,
                             isCheckingUpdate = updateController.isChecking,
                             onCheckUpdate = updateController::checkNow,
-                            onOpenUpdateDetails = updateController::openDetails
+                            onOpenUpdateDetails = updateController::openDetails,
+                            onOpenInviteShareApk = { showInviteShareApk = true }
                         )
                     }
                     composable<AdminDest.Shops> {
@@ -754,8 +783,12 @@ private fun AdminShell(
                             isCheckingUpdate = updateController.isChecking,
                             onCheckUpdate = updateController::checkNow,
                             isSuperAdmin = false,
-                            onResetWorkspaceData = adminVm::resetWorkspaceData
+                            onResetWorkspaceData = adminVm::resetWorkspaceData,
+                            showInviteShareApk = true,
+                            inviteBusinessName = workspace.businessName,
+                            inviteDownloadUrl = updateController.report.downloadUrl
                         )
+                    }
                     }
                 }
             }
@@ -972,14 +1005,29 @@ private fun WorkerShell(
                     }
                 }
 
-                NavHost(
-                    navController = navController,
-                    startDestination = WorkerDest.Dashboard,
+                Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
                         .windowInsetsPadding(navHostBottomInsets)
                 ) {
+                    val rep = updateController.report
+                    if (rep.severity == AppUpdateSeverity.UPDATE_AVAILABLE ||
+                        rep.severity == AppUpdateSeverity.REQUIRED_UPDATE
+                    ) {
+                        AppUpdateNotificationBanner(
+                            report = rep,
+                            onOpenDetails = updateController::openDetails,
+                            modifier = Modifier
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                    NavHost(
+                        navController = navController,
+                        startDestination = WorkerDest.Dashboard,
+                        modifier = Modifier.weight(1f)
+                    ) {
                     composable<WorkerDest.Dashboard> {
                         WorkerDashboardScreen(
                             worker = worker,
@@ -1038,8 +1086,10 @@ private fun WorkerShell(
                             updateReport = updateController.report,
                             isCheckingUpdate = updateController.isChecking,
                             onCheckUpdate = updateController::checkNow,
-                            isSuperAdmin = false
+                            isSuperAdmin = false,
+                            showInviteShareApk = false
                         )
+                    }
                     }
                 }
             }

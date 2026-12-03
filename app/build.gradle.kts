@@ -16,8 +16,41 @@ android {
     applicationId = "com.aistudio.billpulse.mrxkqp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+
+    val rawVersionName = (project.findProperty("APP_VERSION_NAME") as? String)
+      ?.takeIf { it.isNotBlank() }
+      ?: System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() }
+      ?: "1.0.2"
+    val cleanVersionName = rawVersionName.trim().removePrefix("v").removePrefix("V")
+
+    val derivedVersionCode = run {
+      val explicitCode = (project.findProperty("APP_VERSION_CODE") as? String)?.trim()?.toIntOrNull()
+        ?: System.getenv("APP_VERSION_CODE")?.trim()?.toIntOrNull()
+      if (explicitCode != null && explicitCode > 0) {
+        explicitCode
+      } else {
+        val parts = Regex("(\\d+)(?:\\.(\\d+))?(?:\\.(\\d+))?").find(cleanVersionName)?.groupValues
+        if (parts != null) {
+          val major = parts.getOrNull(1)?.toIntOrNull() ?: 1
+          val minor = parts.getOrNull(2)?.toIntOrNull() ?: 0
+          val patch = parts.getOrNull(3)?.toIntOrNull() ?: 0
+          (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
+        } else {
+          10002
+        }
+      }
+    }
+
+    val rawGitHubRepo = (project.findProperty("APP_GITHUB_REPO") as? String)?.trim()
+      ?.takeIf { it.isNotBlank() }
+      ?: System.getenv("APP_GITHUB_REPO")?.trim()?.takeIf { it.isNotBlank() }
+      ?: System.getenv("GITHUB_REPOSITORY")?.trim()?.takeIf { it.isNotBlank() }
+      ?: ""
+    val safeGitHubRepo = rawGitHubRepo.replace("\\", "").replace("\"", "")
+
+    versionCode = derivedVersionCode
+    versionName = cleanVersionName
+    buildConfigField("String", "DEFAULT_GITHUB_REPO", "\"$safeGitHubRepo\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

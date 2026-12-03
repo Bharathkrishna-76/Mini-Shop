@@ -41,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,9 +60,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.FragmentActivity
+import com.example.BuildConfig
 import com.example.R
+import com.example.firebase.AppConfig
 import com.example.theme.LocalBillPulseColors
 import com.example.ui.components.GlassCard
+import com.example.update.AppUpdateChecker
+import com.example.update.AppUpdateDetailsDialog
+import com.example.update.AppUpdateNotificationBanner
+import com.example.update.AppUpdateNotificationHelper
+import com.example.update.AppUpdateReport
+import com.example.update.AppUpdateSeverity
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -74,6 +83,38 @@ fun LoginScreen(
     onClearError: () -> Unit
 ) {
     var showTermsDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    var loginUpdateReport by remember { mutableStateOf<AppUpdateReport?>(null) }
+    var showLoginUpdateDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val repoSlug = AppUpdateChecker.defaultGitHubRepo()
+        if (repoSlug.isNotBlank() && AppUpdateChecker.isValidGitHubRepoSlug(repoSlug)) {
+            val ghSnap = AppUpdateChecker.fetchLatestGitHubRelease(repoSlug).getOrNull()
+            if (ghSnap != null) {
+                val evaluated = AppUpdateChecker.evaluateAppUpdateStatus(
+                    appConfig = AppConfig(githubRepo = repoSlug),
+                    githubRelease = ghSnap
+                )
+                loginUpdateReport = evaluated
+                if (evaluated.severity == AppUpdateSeverity.UPDATE_AVAILABLE ||
+                    evaluated.severity == AppUpdateSeverity.REQUIRED_UPDATE
+                ) {
+                    AppUpdateNotificationHelper.notifyUpdateIfNeeded(context, evaluated)
+                }
+            }
+        }
+    }
+
+    if (showLoginUpdateDialog && loginUpdateReport != null) {
+        AppUpdateDetailsDialog(
+            report = loginUpdateReport!!,
+            isChecking = false,
+            onCheckNow = {},
+            onDismiss = { showLoginUpdateDialog = false },
+            isMandatory = loginUpdateReport!!.severity == AppUpdateSeverity.REQUIRED_UPDATE
+        )
+    }
     var pendingSignInAfterTerms by remember { mutableStateOf(false) }
     val customColors = LocalBillPulseColors.current
 
@@ -303,6 +344,29 @@ fun LoginScreen(
                         }
                     }
                 }
+
+                loginUpdateReport?.let { report ->
+                    if (report.severity == AppUpdateSeverity.UPDATE_AVAILABLE ||
+                        report.severity == AppUpdateSeverity.REQUIRED_UPDATE
+                    ) {
+                        Spacer(Modifier.height(14.dp))
+                        AppUpdateNotificationBanner(
+                            report = report,
+                            onOpenDetails = { showLoginUpdateDialog = true }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = "BillPulse v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("login_app_version_label")
+                )
             }
         }
     }

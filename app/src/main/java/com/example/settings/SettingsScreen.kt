@@ -55,6 +55,8 @@ import com.example.admin.DataResetSelection
 import com.example.auth.BiometricHelper
 import com.example.auth.TermsAndConditionsDialog
 import com.example.firebase.AppConfig
+import com.example.share.InviteShareApkCard
+import com.example.share.InviteShareApkDialog
 import com.example.theme.AppPalette
 import com.example.theme.LocalBillPulseColors
 import com.example.theme.ThemeMode
@@ -83,7 +85,10 @@ fun SettingsScreen(
     onCheckUpdate: (() -> Unit)? = null,
     isSuperAdmin: Boolean = false,
     onPublishReleaseInfo: ((Int, String, Int, String, String, String) -> Unit)? = null,
-    onResetWorkspaceData: ((DataResetSelection) -> Unit)? = null
+    onResetWorkspaceData: ((DataResetSelection) -> Unit)? = null,
+    showInviteShareApk: Boolean = false,
+    inviteBusinessName: String = "",
+    inviteDownloadUrl: String? = null
 ) {
     val context = LocalContext.current
     val customColors = LocalBillPulseColors.current
@@ -91,6 +96,7 @@ fun SettingsScreen(
     var showTerms by remember { mutableStateOf(false) }
     var showReleaseEditor by remember { mutableStateOf(false) }
     var showDataResetDialog by remember { mutableStateOf(false) }
+    var showInviteShareDialog by remember { mutableStateOf(false) }
 
     val effectiveUpdateReport = updateReport ?: remember(appConfig) {
         AppUpdateChecker.evaluateAppUpdateStatus(appConfig = appConfig)
@@ -124,6 +130,15 @@ fun SettingsScreen(
         DataResetParentalDialog(
             onConfirmReset = onResetWorkspaceData,
             onDismiss = { showDataResetDialog = false }
+        )
+    }
+
+    if (showInviteShareDialog && showInviteShareApk) {
+        InviteShareApkDialog(
+            businessName = inviteBusinessName,
+            downloadUrl = inviteDownloadUrl ?: effectiveUpdateReport.downloadUrl,
+            allowAdminInviteRole = isSuperAdmin,
+            onDismiss = { showInviteShareDialog = false }
         )
     }
 
@@ -313,6 +328,15 @@ fun SettingsScreen(
                         { showReleaseEditor = true }
                     } else null
                 )
+
+                // Invite & Share APK (Strictly Admin / Super Admin only — hidden from Workers)
+                if (showInviteShareApk) {
+                    InviteShareApkCard(
+                        businessName = inviteBusinessName,
+                        downloadUrl = inviteDownloadUrl ?: effectiveUpdateReport.downloadUrl,
+                        onOpenInviteDialog = { showInviteShareDialog = true }
+                    )
+                }
 
                 if (onResetWorkspaceData != null) {
                     AdminDataResetCard(

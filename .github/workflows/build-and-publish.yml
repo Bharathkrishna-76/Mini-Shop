@@ -193,10 +193,45 @@ jobs:
             --no-daemon \
             --stacktrace
 
+      - name: Resolve release tag & APK version metadata
+        id: release_meta
+        run: |
+          TAG="${{ inputs.tag_name || github.ref_name }}"
+          CLEAN_VER="${TAG#v}"
+          CLEAN_VER="${CLEAN_VER#V}"
+          VER_CODE=$(CLEAN_VER="$CLEAN_VER" python3 -c '
+import os, re
+v = os.environ.get("CLEAN_VER", "1.0.2")
+m = re.search(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", v)
+if m:
+    major = int(m.group(1) or 1)
+    minor = int(m.group(2) or 0)
+    patch = int(m.group(3) or 0)
+    print(max(1, major * 10000 + minor * 100 + patch))
+else:
+    print(max(1, int(os.environ.get("GITHUB_RUN_NUMBER", "10002"))))
+')
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$CLEAN_VER" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VER_CODE" >> "$GITHUB_OUTPUT"
+          echo "Building BillPulse versionName=$CLEAN_VER versionCode=$VER_CODE repo=${{ github.repository }}"
+          if [ -n "${{ inputs.release_notes }}" ]; then
+            echo "has_custom_notes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_custom_notes=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build Debug APK
         if: steps.resolve_variant.outputs.variant == 'debug'
+        env:
+          APP_VERSION_NAME: ${{ steps.release_meta.outputs.version_name }}
+          APP_VERSION_CODE: ${{ steps.release_meta.outputs.version_code }}
+          APP_GITHUB_REPO: ${{ github.repository }}
         run: |
           gradle :app:assembleDebug \
+            -PAPP_VERSION_NAME="$APP_VERSION_NAME" \
+            -PAPP_VERSION_CODE="$APP_VERSION_CODE" \
+            -PAPP_GITHUB_REPO="$APP_GITHUB_REPO" \
             -Dorg.gradle.jvmargs="-Xmx2560m -Dfile.encoding=UTF-8" \
             -Dorg.gradle.workers.max=2 \
             --no-daemon \
@@ -207,7 +242,7 @@ jobs:
             echo "::error::Debug APK output was not generated."
             exit 1
           fi
-          cp "$APK_FILE" "release-artifacts/BillPulse-${{ inputs.tag_name || github.ref_name }}-debug.apk"
+          cp "$APK_FILE" "release-artifacts/BillPulse-${{ steps.release_meta.outputs.tag }}-debug.apk"
 
       - name: Build Release APK & Bundle
         if: steps.resolve_variant.outputs.variant == 'release'
@@ -215,8 +250,14 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          APP_VERSION_NAME: ${{ steps.release_meta.outputs.version_name }}
+          APP_VERSION_CODE: ${{ steps.release_meta.outputs.version_code }}
+          APP_GITHUB_REPO: ${{ github.repository }}
         run: |
           gradle :app:assembleRelease :app:bundleRelease \
+            -PAPP_VERSION_NAME="$APP_VERSION_NAME" \
+            -PAPP_VERSION_CODE="$APP_VERSION_CODE" \
+            -PAPP_GITHUB_REPO="$APP_GITHUB_REPO" \
             -Dorg.gradle.jvmargs="-Xmx2560m -Dfile.encoding=UTF-8" \
             -Dorg.gradle.workers.max=2 \
             --no-daemon \
@@ -228,19 +269,8 @@ jobs:
             echo "::error::Release APK or AAB output was not generated."
             exit 1
           fi
-          cp "$APK_FILE" "release-artifacts/BillPulse-${{ inputs.tag_name || github.ref_name }}-release.apk"
-          cp "$AAB_FILE" "release-artifacts/BillPulse-${{ inputs.tag_name || github.ref_name }}-release.aab"
-
-      - name: Resolve release tag
-        id: release_meta
-        run: |
-          TAG="${{ inputs.tag_name || github.ref_name }}"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          if [ -n "${{ inputs.release_notes }}" ]; then
-            echo "has_custom_notes=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_custom_notes=false" >> "$GITHUB_OUTPUT"
-          fi
+          cp "$APK_FILE" "release-artifacts/BillPulse-${{ steps.release_meta.outputs.tag }}-release.apk"
+          cp "$AAB_FILE" "release-artifacts/BillPulse-${{ steps.release_meta.outputs.tag }}-release.aab"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
