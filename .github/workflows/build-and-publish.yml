@@ -195,27 +195,30 @@ jobs:
 
       - name: Resolve release tag & APK version metadata
         id: release_meta
+        env:
+          INPUT_TAG_NAME: ${{ inputs.tag_name }}
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
-          TAG="${{ inputs.tag_name || github.ref_name }}"
+          TAG="${INPUT_TAG_NAME:-$GITHUB_REF_NAME}"
           CLEAN_VER="${TAG#v}"
           CLEAN_VER="${CLEAN_VER#V}"
           VER_CODE=$(CLEAN_VER="$CLEAN_VER" python3 -c '
-import os, re
-v = os.environ.get("CLEAN_VER", "1.0.2")
-m = re.search(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", v)
-if m:
-    major = int(m.group(1) or 1)
-    minor = int(m.group(2) or 0)
-    patch = int(m.group(3) or 0)
-    print(max(1, major * 10000 + minor * 100 + patch))
-else:
-    print(max(1, int(os.environ.get("GITHUB_RUN_NUMBER", "10002"))))
-')
+          import os, re
+          v = os.environ.get("CLEAN_VER", "1.0.2")
+          m = re.search(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", v)
+          if m:
+              major = int(m.group(1) or 1)
+              minor = int(m.group(2) or 0)
+              patch = int(m.group(3) or 0)
+              print(max(1, major * 10000 + minor * 100 + patch))
+          else:
+              print(max(1, int(os.environ.get("GITHUB_RUN_NUMBER", "10002"))))
+          ')
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version_name=$CLEAN_VER" >> "$GITHUB_OUTPUT"
           echo "version_code=$VER_CODE" >> "$GITHUB_OUTPUT"
           echo "Building BillPulse versionName=$CLEAN_VER versionCode=$VER_CODE repo=${{ github.repository }}"
-          if [ -n "${{ inputs.release_notes }}" ]; then
+          if [ -n "$INPUT_RELEASE_NOTES" ]; then
             echo "has_custom_notes=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_custom_notes=false" >> "$GITHUB_OUTPUT"
