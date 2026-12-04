@@ -291,52 +291,119 @@ class BillPulseRepository(
     }
 
     /**
-     * Synchronizes [FirebaseServerClock] against Firebase Firestore's authoritative server UTC clock.
+     * Fetches authoritative Google Cloud UTC epoch millis from Google's TLS-verified HTTPS
+     * endpoints (`Date` HTTP response header). Never reads the local device clock and does not
+     * depend on Firestore collection rules.
+     */
+    private suspend fun fetchGoogleCloudHttpsTimeMillis(): Long? =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val endpoints = listOf(
+                "https://firestore.googleapis.com/",
+                "https://www.gstatic.com/generate_204",
+                "https://clients3.google.com/generate_204"
+            )
+            for (endpoint in endpoints) {
+                var conn: java.net.HttpURLConnection? = null
+                try {
+                    conn = (java.net.URL(endpoint).openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "HEAD"
+                        connectTimeout = 7_000
+                        readTimeout = 7_000
+                        instanceFollowRedirects = false
+                        useCaches = false
+                    }
+                    conn.connect()
+                    val serverDateMillis = conn.date
+                    if (serverDateMillis > 1_700_000_000_000L) {
+                        return@withContext serverDateMillis
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Try next Google Cloud endpoint
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+            null
+        }
+
+    /**
+     * Synchronizes [FirebaseServerClock] against Firebase / Google Cloud's authoritative UTC server clock:
+     * 1. Preferred: Firestore `clock_sync/{uid}` with `FieldValue.serverTimestamp()` read via [Source.SERVER].
+     * 2. Fallback: Existing `workspaces/{uid}` server timestamp read via [Source.SERVER].
+     * 3. Fallback: TLS-verified Google Cloud HTTPS server clock (`firestore.googleapis.com` `Date` header).
      *
-     * Writes `FieldValue.serverTimestamp()` to the signed-in user's private `clock_sync/{uid}` doc
-     * and reads it back strictly from [Source.SERVER] so local device clock tampering or offline
-     * cache cannot forge timestamps.
+     * Never falls back to the local Android device clock so rolling device Date & Time back cannot tamper.
      */
     suspend fun syncFirebaseServerTimeMillis(): Result<Long> {
         val uid = auth.currentUser?.uid
             ?: return Result.failure(IllegalStateException("Authentication required to sync Firebase Cloud Clock."))
         val path = "clock_sync/$uid"
-        return try {
+        var lastError: Exception? = null
+
+        // Tier 1: Firestore dedicated clock_sync/{uid} probe
+        try {
             val docRef = db.document(path)
             val payload = mapOf(
                 "uid" to uid,
                 "serverTime" to FieldValue.serverTimestamp()
             )
-            try {
-                docRef.set(payload).await()
-            } catch (e: Exception) {
-                val root = extractRootFirestoreError(e)
-                if (root is FirebaseFirestoreException && root.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                    auth.currentUser?.getIdToken(true)?.await()
-                    docRef.set(payload).await()
-                } else {
-                    throw e
-                }
-            }
+            docRef.set(payload).await()
             val serverSnap = docRef.get(Source.SERVER).await()
-            val serverTimestamp = serverSnap.getTimestamp("serverTime")
-                ?: return Result.failure(IllegalStateException("Firebase Cloud Clock timestamp missing from server response."))
-            val serverMillis = serverTimestamp.toDate().time
-            require(serverMillis > 0L) { "Invalid Firebase Cloud Clock timestamp." }
-            FirebaseServerClock.syncFromServerTimestamp(serverMillis)
-            Result.success(serverMillis)
+            val serverMillis = serverSnap.getTimestamp("serverTime")?.toDate()?.time ?: 0L
+            if (serverMillis > 0L) {
+                FirebaseServerClock.syncFromServerTimestamp(serverMillis)
+                return Result.success(serverMillis)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val root = extractRootFirestoreError(e)
-            handleFirestoreError(root, OperationType.WRITE, path)
-            Result.failure(
-                IllegalStateException(
-                    "Unable to sync with Firebase Cloud Clock. Check your internet connection and retry.",
-                    root
-                )
-            )
+            lastError = e
         }
+
+        // Tier 2: Existing workspace server timestamp (works even if production firestore.rules hasn't added clock_sync yet)
+        try {
+            val wsRef = db.collection("workspaces").document(uid)
+            val existingWs = wsRef.get(Source.SERVER).await()
+            if (existingWs.exists()) {
+                wsRef.update("updatedAt", FieldValue.serverTimestamp()).await()
+                val updatedWs = wsRef.get(Source.SERVER).await()
+                val serverMillis = updatedWs.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
+                if (serverMillis > 0L) {
+                    FirebaseServerClock.syncFromServerTimestamp(serverMillis)
+                    return Result.success(serverMillis)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            lastError = e
+        }
+
+        // Tier 3: Authoritative TLS-verified Google Cloud HTTPS server clock
+        try {
+            val httpsServerMillis = fetchGoogleCloudHttpsTimeMillis()
+            if (httpsServerMillis != null && httpsServerMillis > 0L) {
+                FirebaseServerClock.syncFromServerTimestamp(httpsServerMillis)
+                return Result.success(httpsServerMillis)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            lastError = e
+        }
+
+        val root = lastError?.let { extractRootFirestoreError(it) }
+        if (root != null) {
+            handleFirestoreError(root, OperationType.WRITE, path)
+        }
+        return Result.failure(
+            IllegalStateException(
+                "Unable to sync with Firebase Cloud Clock. Check your internet connection and retry.",
+                root
+            )
+        )
     }
 
     suspend fun findAdminForCurrentUser(fromServerOnly: Boolean = true): AdminAccount? {
@@ -500,7 +567,18 @@ class BillPulseRepository(
                 val root = extractRootFirestoreError(e)
                 if (root is FirebaseFirestoreException && root.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
                     auth.currentUser?.getIdToken(true)?.await()
-                    docRef.set(payload).await()
+                    try {
+                        docRef.set(payload).await()
+                    } catch (e2: Exception) {
+                        val root2 = extractRootFirestoreError(e2)
+                        if (root2 is FirebaseFirestoreException && root2.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                            // Compatibility fallback if production firestore.rules hasn't yet published the 3 new metadata keys
+                            val compatPayload = payload - setOf("licenseDurationDays", "licenseClockSource", "licenseSyncedAt")
+                            docRef.set(compatPayload).await()
+                        } else {
+                            throw e2
+                        }
+                    }
                 } else {
                     throw e
                 }
@@ -707,20 +785,29 @@ class BillPulseRepository(
             }
             val key = latest.licenseKey.ifBlank { generateLicenseKey() }
 
-            db.document(path).update(
-                mapOf(
-                    "status" to AdminStatus.ACTIVE.name,
-                    "licenseKey" to key,
-                    "licensePlan" to plan.name,
-                    "licenseStatus" to LicenseStatus.ACTIVE.name,
-                    "licenseStartedAtMillis" to started,
-                    "licenseExpiresAtMillis" to updatedExpiry,
-                    "licenseDurationDays" to durationDays,
-                    "licenseClockSource" to AdminAccount.FIREBASE_SERVER_CLOCK_SOURCE,
-                    "licenseSyncedAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val activatePayload = mapOf(
+                "status" to AdminStatus.ACTIVE.name,
+                "licenseKey" to key,
+                "licensePlan" to plan.name,
+                "licenseStatus" to LicenseStatus.ACTIVE.name,
+                "licenseStartedAtMillis" to started,
+                "licenseExpiresAtMillis" to updatedExpiry,
+                "licenseDurationDays" to durationDays,
+                "licenseClockSource" to AdminAccount.FIREBASE_SERVER_CLOCK_SOURCE,
+                "licenseSyncedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            try {
+                db.document(path).update(activatePayload).await()
+            } catch (e: Exception) {
+                val root = extractRootFirestoreError(e)
+                if (root is FirebaseFirestoreException && root.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    val compatPayload = activatePayload - setOf("licenseDurationDays", "licenseClockSource", "licenseSyncedAt")
+                    db.document(path).update(compatPayload).await()
+                } else {
+                    throw e
+                }
+            }
             logAuditEvent(
                 ownerId = uid,
                 actorName = auth.currentUser?.displayName ?: "Super Admin",
@@ -812,7 +899,17 @@ class BillPulseRepository(
             if (notes.isNotBlank()) {
                 updates["licenseNotes"] = notes.trim().take(200)
             }
-            db.document(path).update(updates).await()
+            try {
+                db.document(path).update(updates).await()
+            } catch (e: Exception) {
+                val root = extractRootFirestoreError(e)
+                if (root is FirebaseFirestoreException && root.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    val compatUpdates = updates - setOf("licenseDurationDays", "licenseClockSource", "licenseSyncedAt")
+                    db.document(path).update(compatUpdates).await()
+                } else {
+                    throw e
+                }
+            }
             logAuditEvent(
                 ownerId = uid,
                 actorName = auth.currentUser?.displayName ?: "Super Admin",

@@ -1,5 +1,7 @@
 package com.example.update
 
+import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -114,10 +116,22 @@ object InAppUpdateInstaller {
             )
             val installIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/vnd.android.package-archive")
+                clipData = ClipData.newRawUri("BillPulse Update APK", uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(installIntent)
+            try {
+                context.startActivity(installIntent)
+            } catch (_: ActivityNotFoundException) {
+                @Suppress("DEPRECATION")
+                val fallbackIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                    data = uri
+                    clipData = ClipData.newRawUri("BillPulse Update APK", uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(fallbackIntent)
+            }
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(
@@ -129,19 +143,28 @@ object InAppUpdateInstaller {
         }
     }
 
+    internal fun isValidDownloadHttpsUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        return trimmed.startsWith("https://", ignoreCase = true) && trimmed.length <= 4096
+    }
+
     private fun openConnectionFollowingHttpsRedirects(initialUrl: String): HttpURLConnection {
-        var currentUrl = initialUrl
+        var currentUrl = initialUrl.trim()
         var redirects = 0
         while (redirects <= MAX_REDIRECTS) {
-            require(AppUpdateChecker.isValidHttpsUrl(currentUrl)) {
-                "Blocked non-HTTPS update URL."
+            require(isValidDownloadHttpsUrl(currentUrl)) {
+                if (!currentUrl.startsWith("https://", ignoreCase = true)) {
+                    "Blocked non-HTTPS update URL."
+                } else {
+                    "Update download URL exceeded safe length limit."
+                }
             }
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 15_000
                 readTimeout = 30_000
                 instanceFollowRedirects = false
-                setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
+                setRequestProperty("Accept", "*/*")
                 setRequestProperty("User-Agent", "BillPulse-Android/${BuildConfig.VERSION_NAME}")
             }
             val code = conn.responseCode

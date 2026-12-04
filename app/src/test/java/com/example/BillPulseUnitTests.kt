@@ -661,6 +661,13 @@ class BillPulseUnitTests {
         assertFalse(com.example.update.InAppUpdateInstaller.isApkZipMagicHeader(htmlErrorHeader))
         assertEquals("14.5 MB", com.example.update.InAppUpdateInstaller.formatBytes((14.5 * 1024 * 1024).toLong()))
         assertEquals("512 KB", com.example.update.InAppUpdateInstaller.formatBytes(512L * 1024L))
+
+        val longGitHubSignedCdnUrl = "https://release-assets.githubusercontent.com/github-production-release-asset/12345/67890?" +
+            "sp=r&sv=2018-11-09&sr=b&rscd=attachment%3B+filename%3DBillPulse-v1.0.7.apk&sig=" + "A".repeat(750)
+        assertTrue(longGitHubSignedCdnUrl.length > 500)
+        assertTrue(com.example.update.InAppUpdateInstaller.isValidDownloadHttpsUrl(longGitHubSignedCdnUrl))
+        assertFalse(com.example.update.InAppUpdateInstaller.isValidDownloadHttpsUrl("http://release-assets.githubusercontent.com/app.apk"))
     }
 }
+
 
