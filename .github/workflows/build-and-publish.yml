@@ -276,17 +276,44 @@ jobs:
           cp "$AAB_FILE" "release-artifacts/BillPulse-${{ steps.release_meta.outputs.tag }}-release.aab"
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ steps.release_meta.outputs.tag }}
-          name: BillPulse ${{ steps.release_meta.outputs.tag }}
-          body: ${{ inputs.release_notes }}
-          generate_release_notes: ${{ steps.release_meta.outputs.has_custom_notes == 'false' }}
-          prerelease: ${{ inputs.prerelease == true }}
-          make_latest: ${{ inputs.prerelease != true && 'true' || 'false' }}
-          fail_on_unmatched_files: true
-          files: |
-            release-artifacts/*
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.release_meta.outputs.tag }}
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+          IS_PRERELEASE: ${{ inputs.prerelease == true }}
+        run: |
+          set -e
+          shopt -s nullglob
+          FILES=(release-artifacts/*)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "::error::No release artifacts found in release-artifacts/."
+            exit 1
+          fi
+
+          EXTRA_FLAGS=()
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            EXTRA_FLAGS+=(--prerelease)
+          else
+            EXTRA_FLAGS+=(--latest)
+          fi
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists; uploading updated artifacts and metadata..."
+            gh release upload "$RELEASE_TAG" "${FILES[@]}" --clobber
+            EDIT_FLAGS=(--title "BillPulse $RELEASE_TAG" "${EXTRA_FLAGS[@]}")
+            if [ -n "$INPUT_RELEASE_NOTES" ]; then
+              EDIT_FLAGS+=(--notes "$INPUT_RELEASE_NOTES")
+            fi
+            gh release edit "$RELEASE_TAG" "${EDIT_FLAGS[@]}"
+          else
+            CREATE_FLAGS=(--title "BillPulse $RELEASE_TAG" --target "$GITHUB_SHA" "${EXTRA_FLAGS[@]}")
+            if [ -n "$INPUT_RELEASE_NOTES" ]; then
+              CREATE_FLAGS+=(--notes "$INPUT_RELEASE_NOTES")
+            else
+              CREATE_FLAGS+=(--generate-notes)
+            fi
+            gh release create "$RELEASE_TAG" "${FILES[@]}" "${CREATE_FLAGS[@]}"
+          fi
 
       - name: Clean up decoded keystores and temporary secrets
         if: always()
