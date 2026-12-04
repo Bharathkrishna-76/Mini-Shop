@@ -52,7 +52,10 @@ import androidx.core.content.ContextCompat
 import com.example.admin.AdminDataResetCard
 import com.example.admin.DataResetParentalDialog
 import com.example.admin.DataResetSelection
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.auth.BiometricHelper
+import com.example.auth.BiometricUnlockScreen
 import com.example.auth.TermsAndConditionsDialog
 import com.example.firebase.AppConfig
 import com.example.share.InviteShareApkCard
@@ -92,8 +95,26 @@ fun SettingsScreen(
     val customColors = LocalBillPulseColors.current
     val biometricSupported = remember { BiometricHelper.isBiometricAvailable(context) }
     var showTerms by remember { mutableStateOf(false) }
+    var showBiometricPreview by remember { mutableStateOf(false) }
     var showDataResetDialog by remember { mutableStateOf(false) }
     var showInviteShareDialog by remember { mutableStateOf(false) }
+
+    if (showBiometricPreview) {
+        Dialog(
+            onDismissRequest = { showBiometricPreview = false },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            BiometricUnlockScreen(
+                userEmail = "Biometric Lock Preview",
+                onUnlocked = { showBiometricPreview = false },
+                onSignOut = { showBiometricPreview = false },
+                isPreviewMode = true
+            )
+        }
+    }
 
     val effectiveUpdateReport = updateReport ?: remember(appConfig) {
         AppUpdateChecker.evaluateAppUpdateStatus(appConfig = appConfig)
@@ -226,6 +247,18 @@ fun SettingsScreen(
                                 onCheckedChange = onToggleBiometric,
                                 modifier = Modifier.testTag("biometric_switch")
                             )
+                        }
+                        OutlinedButton(
+                            onClick = { showBiometricPreview = true },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("preview_biometric_animation_button")
+                        ) {
+                            Icon(Icons.Filled.Fingerprint, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Preview Fingerprint Unlock Animation")
                         }
 
                         Row(
