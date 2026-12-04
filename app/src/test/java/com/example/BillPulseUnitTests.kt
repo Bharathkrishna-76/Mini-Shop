@@ -549,4 +549,118 @@ class BillPulseUnitTests {
         assertEquals("v1.0.5", evaluated.latestVersionName)
         assertEquals("Bharathkrishna-76/BillPulse", evaluated.checkedRepoSlug)
     }
+
+    @Test
+    fun `github release overrides stale manual firestore release and ignores url-less stale entry`() {
+        val staleConfig = AppConfig(
+            latestVersionCode = 1,
+            latestVersionName = "1.2",
+            releaseUrl = "",
+            githubRepo = "Bharathkrishna-76/BillPulse"
+        )
+
+        // Without GitHub release, stale URL-less "1.2 (Build 1)" does NOT trigger a broken update popup
+        val withoutGh = AppUpdateChecker.evaluateAppUpdateStatus(
+            installedVersionCode = 10003,
+            installedVersionName = "1.0.3",
+            appConfig = staleConfig,
+            githubRelease = null
+        )
+        assertEquals(AppUpdateSeverity.NOT_CONFIGURED, withoutGh.severity)
+
+        // With live GitHub release v1.0.4, GitHub ALWAYS wins over stale "1.2" and provides APK download URL
+        val withGh = AppUpdateChecker.evaluateAppUpdateStatus(
+            installedVersionCode = 10003,
+            installedVersionName = "1.0.3",
+            appConfig = staleConfig,
+            githubRelease = GitHubReleaseSnapshot(
+                tagName = "v1.0.4",
+                title = "BillPulse v1.0.4",
+                releaseNotes = "Automatic release",
+                htmlUrl = "https://github.com/Bharathkrishna-76/BillPulse/releases/tag/v1.0.4",
+                apkDownloadUrl = "https://github.com/Bharathkrishna-76/BillPulse/releases/download/v1.0.4/BillPulse-v1.0.4-debug.apk"
+            )
+        )
+        assertEquals(AppUpdateSeverity.UPDATE_AVAILABLE, withGh.severity)
+        assertEquals("v1.0.4", withGh.latestVersionName)
+        assertEquals("GitHub Releases", withGh.sourceLabel)
+        assertEquals(
+            "https://github.com/Bharathkrishna-76/BillPulse/releases/download/v1.0.4/BillPulse-v1.0.4-debug.apk",
+            withGh.downloadUrl
+        )
+    }
+
+    @Test
+    fun `firebase server clock resists device wall clock rollback and detects clock tampering`() {
+        com.example.firebase.FirebaseServerClock.reset()
+        try {
+            val trueServerTime = 1_800_000_000_000L
+            val tamperedDeviceWallClock = trueServerTime - 365L * 86_400_000L // Phone rolled back 1 year!
+            val uptimeAnchor = 50_000L
+
+            val synced = com.example.firebase.FirebaseServerClock.syncFromServerTimestamp(
+                serverMillis = trueServerTime,
+                wallClockMillis = tamperedDeviceWallClock,
+                elapsedRealtimeMillis = uptimeAnchor
+            )
+            assertTrue(synced.isSynced)
+            assertTrue("Rolling phone clock back 1 year must flag tampering", synced.isDeviceClockTampered)
+
+            // 10 seconds later on monotonic uptime clock — even though wall clock is 1 year behind,
+            // FirebaseServerClock.nowMillis() advances monotonically from trueServerTime!
+            val tenSecondsLaterServerNow = com.example.firebase.FirebaseServerClock.nowMillis(
+                elapsedRealtimeMillis = uptimeAnchor + 10_000L,
+                fallbackWallClockMillis = tamperedDeviceWallClock
+            )
+            assertEquals(trueServerTime + 10_000L, tenSecondsLaterServerNow)
+
+            // An Admin whose license expired 1 second before trueServerTime stays EXPIRED despite rolled-back phone clock
+            val expiredAdmin = AdminAccount(
+                id = "adm_tamper",
+                email = "admin@gmail.com",
+                status = AdminStatus.ACTIVE.name,
+                licenseStatus = LicenseStatus.ACTIVE.name,
+                licenseStartedAtMillis = trueServerTime - 30L * 86_400_000L,
+                licenseExpiresAtMillis = trueServerTime - 1_000L,
+                licenseDurationDays = 30,
+                licenseClockSource = AdminAccount.FIREBASE_SERVER_CLOCK_SOURCE
+            )
+            assertTrue(expiredAdmin.isCloudClockVerified())
+            assertEquals(LicenseStatus.EXPIRED, expiredAdmin.effectiveLicenseStatus(tenSecondsLaterServerNow))
+            assertFalse(expiredAdmin.isAccessAllowed(tenSecondsLaterServerNow))
+
+            // Mid-session live wall clock rollback detection
+            assertTrue(
+                com.example.firebase.FirebaseServerClock.detectLiveWallClockTampering(
+                    wallClockMillis = trueServerTime - 600_000L,
+                    elapsedRealtimeMillis = uptimeAnchor + 15_000L
+                )
+            )
+        } finally {
+            com.example.firebase.FirebaseServerClock.reset()
+        }
+    }
+
+    @Test
+    fun `in-app updater resolves direct apk url from github expanded assets and validates apk zip header`() {
+        val sampleHtml = """
+            <ul>
+              <li><a href="/Bharathkrishna-76/BillPulse/releases/download/v1.0.5/BillPulse-v1.0.5-debug.apk" rel="nofollow">BillPulse-v1.0.5-debug.apk</a></li>
+              <li><a href="/Bharathkrishna-76/BillPulse/archive/refs/tags/v1.0.5.zip">Source code</a></li>
+            </ul>
+        """.trimIndent()
+        val parsed = AppUpdateChecker.parseApkDownloadUrlFromExpandedAssets(sampleHtml)
+        assertEquals(
+            "https://github.com/Bharathkrishna-76/BillPulse/releases/download/v1.0.5/BillPulse-v1.0.5-debug.apk",
+            parsed
+        )
+
+        val validApkHeader = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00)
+        val htmlErrorHeader = "<!DOCTYPE html>".toByteArray()
+        assertTrue(com.example.update.InAppUpdateInstaller.isApkZipMagicHeader(validApkHeader))
+        assertFalse(com.example.update.InAppUpdateInstaller.isApkZipMagicHeader(htmlErrorHeader))
+        assertEquals("14.5 MB", com.example.update.InAppUpdateInstaller.formatBytes((14.5 * 1024 * 1024).toLong()))
+        assertEquals("512 KB", com.example.update.InAppUpdateInstaller.formatBytes(512L * 1024L))
+    }
 }
+

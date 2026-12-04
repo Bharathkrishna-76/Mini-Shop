@@ -68,7 +68,6 @@ import com.example.ui.components.responsiveHorizontalPadding
 import com.example.update.AppUpdateChecker
 import com.example.update.AppUpdateReport
 import com.example.update.AppUpdateSettingsSection
-import com.example.update.SuperAdminReleaseConfigDialog
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -84,7 +83,6 @@ fun SettingsScreen(
     isCheckingUpdate: Boolean = false,
     onCheckUpdate: (() -> Unit)? = null,
     isSuperAdmin: Boolean = false,
-    onPublishReleaseInfo: ((Int, String, Int, String, String, String) -> Unit)? = null,
     onResetWorkspaceData: ((DataResetSelection) -> Unit)? = null,
     showInviteShareApk: Boolean = false,
     inviteBusinessName: String = "",
@@ -94,7 +92,6 @@ fun SettingsScreen(
     val customColors = LocalBillPulseColors.current
     val biometricSupported = remember { BiometricHelper.isBiometricAvailable(context) }
     var showTerms by remember { mutableStateOf(false) }
-    var showReleaseEditor by remember { mutableStateOf(false) }
     var showDataResetDialog by remember { mutableStateOf(false) }
     var showInviteShareDialog by remember { mutableStateOf(false) }
 
@@ -115,14 +112,6 @@ fun SettingsScreen(
                 showTerms = false
             },
             onDismiss = { showTerms = false }
-        )
-    }
-
-    if (showReleaseEditor && isSuperAdmin && onPublishReleaseInfo != null) {
-        SuperAdminReleaseConfigDialog(
-            currentConfig = appConfig,
-            onSave = onPublishReleaseInfo,
-            onDismiss = { showReleaseEditor = false }
         )
     }
 
@@ -322,11 +311,7 @@ fun SettingsScreen(
                 AppUpdateSettingsSection(
                     report = effectiveUpdateReport,
                     isChecking = isCheckingUpdate,
-                    onCheckNow = { onCheckUpdate?.invoke() },
-                    isSuperAdmin = isSuperAdmin,
-                    onOpenReleaseEditor = if (isSuperAdmin && onPublishReleaseInfo != null) {
-                        { showReleaseEditor = true }
-                    } else null
+                    onCheckNow = { onCheckUpdate?.invoke() }
                 )
 
                 // Invite & Share APK (Strictly Admin / Super Admin only — hidden from Workers)

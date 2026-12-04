@@ -38,11 +38,24 @@
         "licenseStatus": { "type": "string", "enum": ["ACTIVE", "DEACTIVATED", "EXPIRED"] },
         "licenseStartedAtMillis": { "type": "integer" },
         "licenseExpiresAtMillis": { "type": "integer" },
+        "licenseDurationDays": { "type": "integer" },
+        "licenseClockSource": { "type": "string", "enum": ["FIREBASE_SERVER"] },
+        "licenseSyncedAt": { "type": "string", "format": "date-time" },
         "licenseNotes": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["ownerId", "adminUid", "name", "email", "businessName", "mobile", "role", "status", "licenseKey", "licensePlan", "licenseStatus", "licenseStartedAtMillis", "licenseExpiresAtMillis", "createdAt", "updatedAt"]
+      "required": ["ownerId", "adminUid", "name", "email", "businessName", "mobile", "role", "status", "licenseKey", "licensePlan", "licenseStatus", "licenseStartedAtMillis", "licenseExpiresAtMillis", "licenseDurationDays", "licenseClockSource", "licenseSyncedAt", "createdAt", "updatedAt"]
+    },
+    "ClockSync": {
+      "title": "ClockSync",
+      "description": "Per-user authoritative Firebase server clock sync record preventing local device-clock tampering.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "serverTime": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "serverTime"]
     },
     "AdminSession": {
       "title": "AdminSession",
@@ -198,6 +211,10 @@
     "/admin_sessions/{uid}": {
       "schema": { "$ref": "#/entities/AdminSession" },
       "description": "UID-to-AdminAccount session binding claimed by verified licensed Admins."
+    },
+    "/clock_sync/{uid}": {
+      "schema": { "$ref": "#/entities/ClockSync" },
+      "description": "Owner-only Firebase server timestamp anchor for tamper-proof cloud clock synchronization."
     },
     "/workspaces/{ownerId}": {
       "schema": { "$ref": "#/entities/Workspace" },

@@ -2,5 +2,6 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="camera_photos" path="camera_photos/" />
     <cache-path name="shared_apks" path="shared_apks/" />
+    <cache-path name="app_updates" path="app_updates/" />
     <files-path name="exports" path="exports/" />
 </paths>

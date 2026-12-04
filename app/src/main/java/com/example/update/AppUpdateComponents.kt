@@ -10,30 +10,26 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -42,9 +38,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -60,11 +56,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,6 +78,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -99,23 +96,440 @@ private fun severityVisuals(
     AppUpdateSeverity.ERROR -> error to Icons.Filled.Warning
 }
 
+@Stable
+class InAppUpdateSession(
+    private val triggerStart: () -> Unit,
+    private val triggerCancel: () -> Unit,
+    private val triggerInstallNow: () -> Unit,
+    private val triggerOpenPermission: () -> Unit
+) {
+    var state: InAppUpdateInstallState by mutableStateOf(InAppUpdateInstallState.Idle)
+        internal set
+
+    val isBusy: Boolean
+        get() = state is InAppUpdateInstallState.Preparing ||
+            state is InAppUpdateInstallState.Downloading ||
+            state is InAppUpdateInstallState.LaunchingInstaller
+
+    fun startLiveUpdate() = triggerStart()
+    fun cancel() = triggerCancel()
+    fun installNow() = triggerInstallNow()
+    fun openPermissionSettings() = triggerOpenPermission()
+}
+
+/**
+ * Manages live in-app APK streaming download, byte-level progress, Android 8+ unknown-sources
+ * permission handoff, and automatic native Package Installer launch upon returning from Settings.
+ */
+@Composable
+fun rememberInAppUpdateSession(
+    report: AppUpdateReport
+): InAppUpdateSession {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
+    var latestReportRef by remember { mutableStateOf(report) }
+    latestReportRef = report
+
+    lateinit var session: InAppUpdateSession
+
+    fun triggerNativeInstall(apkFile: File) {
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            session.state = InAppUpdateInstallState.Error(
+                message = "Downloaded update file was cleared. Tap Retry to download again."
+            )
+            return
+        }
+        if (!InAppUpdateInstaller.canRequestPackageInstalls(context)) {
+            session.state = InAppUpdateInstallState.PermissionRequired(apkFile = apkFile)
+            return
+        }
+        session.state = InAppUpdateInstallState.LaunchingInstaller(apkFile = apkFile)
+        val result = InAppUpdateInstaller.launchApkInstall(context, apkFile)
+        result.fold(
+            onSuccess = {
+                session.state = InAppUpdateInstallState.ReadyToInstall(
+                    apkFile = apkFile,
+                    totalBytes = apkFile.length()
+                )
+            },
+            onFailure = { err ->
+                session.state = InAppUpdateInstallState.Error(
+                    message = err.localizedMessage ?: "Unable to open Android package installer."
+                )
+            }
+        )
+    }
+
+    fun startDownload() {
+        val current = session.state
+        if (current is InAppUpdateInstallState.ReadyToInstall && current.apkFile.exists()) {
+            triggerNativeInstall(current.apkFile)
+            return
+        }
+        if (current is InAppUpdateInstallState.PermissionRequired && current.apkFile.exists()) {
+            triggerNativeInstall(current.apkFile)
+            return
+        }
+        if (downloadJob?.isActive == true) return
+
+        session.state = InAppUpdateInstallState.Preparing()
+        downloadJob = scope.launch {
+            try {
+                val result = InAppUpdateInstaller.downloadApkLive(
+                    context = context,
+                    report = latestReportRef,
+                    onState = { newState -> session.state = newState }
+                )
+                result.fold(
+                    onSuccess = { apkFile ->
+                        triggerNativeInstall(apkFile)
+                    },
+                    onFailure = { err ->
+                        session.state = InAppUpdateInstallState.Error(
+                            message = err.localizedMessage ?: "Failed to download app update."
+                        )
+                    }
+                )
+            } catch (e: CancellationException) {
+                session.state = InAppUpdateInstallState.Idle
+                throw e
+            }
+        }
+    }
+
+    session = remember {
+        InAppUpdateSession(
+            triggerStart = { startDownload() },
+            triggerCancel = {
+                downloadJob?.cancel()
+                downloadJob = null
+                session.state = InAppUpdateInstallState.Idle
+            },
+            triggerInstallNow = {
+                val apkFile = when (val st = session.state) {
+                    is InAppUpdateInstallState.ReadyToInstall -> st.apkFile
+                    is InAppUpdateInstallState.PermissionRequired -> st.apkFile
+                    is InAppUpdateInstallState.LaunchingInstaller -> st.apkFile
+                    else -> null
+                }
+                if (apkFile != null) {
+                    triggerNativeInstall(apkFile)
+                } else {
+                    startDownload()
+                }
+            },
+            triggerOpenPermission = {
+                val opened = InAppUpdateInstaller.openUnknownSourcesSettings(context)
+                if (!opened) {
+                    session.state = InAppUpdateInstallState.Error(
+                        message = "Please enable 'Install unknown apps' for BillPulse in Android Settings, then tap Install."
+                    )
+                }
+            }
+        )
+    }
+
+    // Reset download state if a newer release tag arrives
+    val releaseKey = remember(report.latestVersionName, report.latestVersionCode, report.downloadUrl) {
+        "${report.latestVersionName.orEmpty()}_${report.latestVersionCode ?: 0}_${report.downloadUrl.orEmpty()}"
+    }
+    LaunchedEffect(releaseKey) {
+        if (!session.isBusy && session.state !is InAppUpdateInstallState.PermissionRequired) {
+            session.state = InAppUpdateInstallState.Idle
+        }
+    }
+
+    // Auto-resume native APK installation the instant the user grants "Install unknown apps" and returns
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val st = session.state
+                if (st is InAppUpdateInstallState.PermissionRequired &&
+                    InAppUpdateInstaller.canRequestPackageInstalls(context)
+                ) {
+                    triggerNativeInstall(st.apkFile)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    return session
+}
+
+@Composable
+private fun InAppUpdateProgressBlock(
+    state: InAppUpdateInstallState,
+    onCancel: () -> Unit,
+    onInstallNow: () -> Unit,
+    onOpenPermissionSettings: () -> Unit,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val customColors = LocalBillPulseColors.current
+    when (state) {
+        InAppUpdateInstallState.Idle -> Unit
+        is InAppUpdateInstallState.Preparing -> {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = modifier
+                    .fillMaxWidth()
+                    .testTag("in_app_update_preparing_block")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = state.message,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        TextButton(onClick = onCancel) {
+                            Text("Cancel")
+                        }
+                    }
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp),
+                        strokeCap = StrokeCap.Round
+                    )
+                }
+            }
+        }
+        is InAppUpdateInstallState.Downloading -> {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = modifier
+                    .fillMaxWidth()
+                    .testTag("in_app_update_downloading_block")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = state.percentInt?.let { "Downloading update... $it%" } ?: "Downloading update...",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = if (state.totalBytes > 0L) {
+                                "${InAppUpdateInstaller.formatBytes(state.downloadedBytes)} / ${InAppUpdateInstaller.formatBytes(state.totalBytes)}"
+                            } else {
+                                InAppUpdateInstaller.formatBytes(state.downloadedBytes)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (state.progressFraction != null) {
+                        LinearProgressIndicator(
+                            progress = { state.progressFraction.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp),
+                            strokeCap = StrokeCap.Round
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp),
+                            strokeCap = StrokeCap.Round
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = onCancel,
+                            modifier = Modifier.testTag("in_app_update_cancel_button")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Cancel Download")
+                        }
+                    }
+                }
+            }
+        }
+        is InAppUpdateInstallState.ReadyToInstall -> {
+            Surface(
+                color = customColors.success.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = modifier
+                    .fillMaxWidth()
+                    .testTag("in_app_update_ready_block")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = customColors.success,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Update downloaded (${InAppUpdateInstaller.formatBytes(state.totalBytes)}) and ready to install.",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Button(
+                        onClick = onInstallNow,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("in_app_update_install_now_button")
+                    ) {
+                        Icon(Icons.Filled.InstallMobile, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Install Update Live")
+                    }
+                }
+            }
+        }
+        is InAppUpdateInstallState.PermissionRequired -> {
+            Surface(
+                color = customColors.warning.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = modifier
+                    .fillMaxWidth()
+                    .testTag("in_app_update_permission_block")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Filled.Security,
+                            contentDescription = null,
+                            tint = customColors.warning,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Install Permission Needed",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onOpenPermissionSettings,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("in_app_update_grant_permission_button")
+                    ) {
+                        Icon(Icons.Filled.Security, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Allow App Installs")
+                    }
+                }
+            }
+        }
+        is InAppUpdateInstallState.LaunchingInstaller -> {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = "Opening Android installer...",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium)
+                    )
+                }
+            }
+        }
+        is InAppUpdateInstallState.Error -> {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = modifier
+                    .fillMaxWidth()
+                    .testTag("in_app_update_error_block")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    if (state.canRetry) {
+                        OutlinedButton(
+                            onClick = onRetry,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("in_app_update_retry_button")
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry Live Update")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /**
  * Persistent top in-app update notification strip displayed whenever a newer APK release is found.
- * Guarantees users immediately see both the installed and latest update versions even if OS
- * notifications are muted.
+ * Tapping Update starts the live in-app download & installation dialog directly (no browser redirect).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppUpdateNotificationBanner(
     report: AppUpdateReport,
     onOpenDetails: () -> Unit,
+    onUpdateNow: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val isUpdate = report.severity == AppUpdateSeverity.UPDATE_AVAILABLE ||
         report.severity == AppUpdateSeverity.REQUIRED_UPDATE
     if (!isUpdate) return
 
-    val context = LocalContext.current
     val customColors = LocalBillPulseColors.current
     val isRequired = report.severity == AppUpdateSeverity.REQUIRED_UPDATE
     val bgColor = if (isRequired) {
@@ -169,22 +583,15 @@ fun AppUpdateNotificationBanner(
                     )
                 }
             }
-            val url = report.downloadUrl
             Button(
-                onClick = {
-                    if (!url.isNullOrBlank()) {
-                        AppUpdateChecker.openSafeHttpsUrl(context, url)
-                    } else {
-                        onOpenDetails()
-                    }
-                },
+                onClick = { (onUpdateNow ?: onOpenDetails).invoke() },
                 colors = ButtonDefaults.buttonColors(containerColor = accentColor),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("banner_download_update_button")
             ) {
-                Text(if (!url.isNullOrBlank()) "Update" else "View")
+                Text("Update Live")
             }
         }
     }
@@ -308,12 +715,10 @@ fun AppUpdateSettingsSection(
     report: AppUpdateReport,
     isChecking: Boolean,
     onCheckNow: () -> Unit,
-    isSuperAdmin: Boolean = false,
-    onOpenReleaseEditor: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val customColors = LocalBillPulseColors.current
+    val installSession = rememberInAppUpdateSession(report)
     val (accent, icon) = severityVisuals(
         report.severity,
         customColors,
@@ -323,6 +728,8 @@ fun AppUpdateSettingsSection(
     val timeText = remember(report.checkedAtEpochMillis) {
         SimpleDateFormat("MMM dd, HH:mm", Locale.US).format(Date(report.checkedAtEpochMillis))
     }
+    val hasInstallableUpdate = !report.downloadUrl.isNullOrBlank() &&
+        (report.severity == AppUpdateSeverity.UPDATE_AVAILABLE || report.severity == AppUpdateSeverity.REQUIRED_UPDATE)
 
     GlassCard(
         modifier = modifier
@@ -344,7 +751,7 @@ fun AppUpdateSettingsSection(
                 ) {
                     Icon(icon, contentDescription = null, tint = accent)
                     Spacer(Modifier.width(8.dp))
-                    Text("App Version & Update Status", style = MaterialTheme.typography.titleMedium)
+                    Text("App Version & Live Update", style = MaterialTheme.typography.titleMedium)
                 }
                 StatusPill(
                     text = if (isChecking) "Checking..." else report.severity.badgeLabel,
@@ -386,10 +793,6 @@ fun AppUpdateSettingsSection(
                 value = report.checkedRepoSlug.ifBlank { "Not linked" }
             )
             UpdateMetaRow(
-                label = "GitHub Repo",
-                value = report.checkedRepoSlug.ifBlank { "Not linked" }
-            )
-            UpdateMetaRow(
                 label = "Source & Checked",
                 value = "${report.sourceLabel} • $timeText"
             )
@@ -402,9 +805,32 @@ fun AppUpdateSettingsSection(
                 )
             }
 
-            Button(
+            InAppUpdateProgressBlock(
+                state = installSession.state,
+                onCancel = installSession::cancel,
+                onInstallNow = installSession::installNow,
+                onOpenPermissionSettings = installSession::openPermissionSettings,
+                onRetry = installSession::startLiveUpdate
+            )
+
+            if (hasInstallableUpdate && installSession.state is InAppUpdateInstallState.Idle) {
+                Button(
+                    onClick = installSession::startLiveUpdate,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("open_update_link_button")
+                ) {
+                    Icon(Icons.Filled.Download, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Update & Install Live", textAlign = TextAlign.Center)
+                }
+            }
+
+            OutlinedButton(
                 onClick = onCheckNow,
-                enabled = !isChecking,
+                enabled = !isChecking && !installSession.isBusy,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -414,7 +840,6 @@ fun AppUpdateSettingsSection(
                 if (isChecking) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
-                        color = MaterialTheme.colorScheme.onPrimary,
                         strokeWidth = 2.dp
                     )
                     Spacer(Modifier.width(8.dp))
@@ -423,37 +848,6 @@ fun AppUpdateSettingsSection(
                     Icon(Icons.Filled.Refresh, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text("Check Latest Update", textAlign = TextAlign.Center)
-                }
-            }
-
-            val url = report.downloadUrl
-            if (!url.isNullOrBlank()) {
-                OutlinedButton(
-                    onClick = { AppUpdateChecker.openSafeHttpsUrl(context, url) },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("open_update_link_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Open Release / Download", textAlign = TextAlign.Center)
-                }
-            }
-
-            if (isSuperAdmin && onOpenReleaseEditor != null) {
-                OutlinedButton(
-                    onClick = onOpenReleaseEditor,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("manage_release_config_button")
-                ) {
-                    Icon(Icons.Filled.Edit, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Publish Release Info (Super Admin)", textAlign = TextAlign.Center)
                 }
             }
         }
@@ -466,24 +860,37 @@ fun AppUpdateDetailsDialog(
     isChecking: Boolean,
     onCheckNow: () -> Unit,
     onDismiss: () -> Unit,
-    isMandatory: Boolean = false
+    isMandatory: Boolean = false,
+    autoStartInstall: Boolean = false,
+    onAutoStartConsumed: () -> Unit = {}
 ) {
-    val context = LocalContext.current
     val customColors = LocalBillPulseColors.current
+    val installSession = rememberInAppUpdateSession(report)
     val (accent, icon) = severityVisuals(
         report.severity,
         customColors,
         MaterialTheme.colorScheme.primary,
         MaterialTheme.colorScheme.error
     )
+    val hasInstallableUpdate = !report.downloadUrl.isNullOrBlank() &&
+        (report.severity == AppUpdateSeverity.UPDATE_AVAILABLE || report.severity == AppUpdateSeverity.REQUIRED_UPDATE)
+
+    LaunchedEffect(autoStartInstall, hasInstallableUpdate) {
+        if (autoStartInstall && hasInstallableUpdate && installSession.state is InAppUpdateInstallState.Idle) {
+            onAutoStartConsumed()
+            installSession.startLiveUpdate()
+        }
+    }
+
+    val blockDismiss = isMandatory || installSession.isBusy
 
     AlertDialog(
-        onDismissRequest = { if (!isMandatory) onDismiss() },
+        onDismissRequest = { if (!blockDismiss) onDismiss() },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
-            dismissOnBackPress = !isMandatory,
-            dismissOnClickOutside = !isMandatory
+            dismissOnBackPress = !blockDismiss,
+            dismissOnClickOutside = !blockDismiss
         ),
         modifier = Modifier
             .fillMaxWidth()
@@ -500,7 +907,7 @@ fun AppUpdateDetailsDialog(
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 440.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -557,34 +964,79 @@ fun AppUpdateDetailsDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+
+                InAppUpdateProgressBlock(
+                    state = installSession.state,
+                    onCancel = installSession::cancel,
+                    onInstallNow = installSession::installNow,
+                    onOpenPermissionSettings = installSession::openPermissionSettings,
+                    onRetry = installSession::startLiveUpdate
+                )
             }
         },
         confirmButton = {
-            val url = report.downloadUrl
-            if (!url.isNullOrBlank() &&
-                (report.severity == AppUpdateSeverity.UPDATE_AVAILABLE || report.severity == AppUpdateSeverity.REQUIRED_UPDATE)
-            ) {
-                Button(
-                    onClick = {
-                        AppUpdateChecker.openSafeHttpsUrl(context, url)
-                        if (!isMandatory) onDismiss()
-                    },
-                    modifier = Modifier.testTag("dialog_open_update_button")
-                ) {
-                    Text("Download Update")
+            when (installSession.state) {
+                is InAppUpdateInstallState.Preparing,
+                is InAppUpdateInstallState.Downloading,
+                is InAppUpdateInstallState.LaunchingInstaller -> {
+                    Button(
+                        onClick = {},
+                        enabled = false,
+                        modifier = Modifier.testTag("dialog_open_update_button")
+                    ) {
+                        Text("Updating Live...")
+                    }
                 }
-            } else {
-                Button(
-                    onClick = onCheckNow,
-                    enabled = !isChecking,
-                    modifier = Modifier.testTag("dialog_check_update_button")
-                ) {
-                    Text(if (isChecking) "Checking..." else "Check Again")
+                is InAppUpdateInstallState.ReadyToInstall -> {
+                    Button(
+                        onClick = installSession::installNow,
+                        modifier = Modifier.testTag("dialog_open_update_button")
+                    ) {
+                        Text("Install Now")
+                    }
+                }
+                is InAppUpdateInstallState.PermissionRequired -> {
+                    Button(
+                        onClick = installSession::openPermissionSettings,
+                        modifier = Modifier.testTag("dialog_open_update_button")
+                    ) {
+                        Text("Allow Installs")
+                    }
+                }
+                is InAppUpdateInstallState.Error -> {
+                    Button(
+                        onClick = installSession::startLiveUpdate,
+                        modifier = Modifier.testTag("dialog_open_update_button")
+                    ) {
+                        Text("Retry Update")
+                    }
+                }
+                InAppUpdateInstallState.Idle -> {
+                    if (hasInstallableUpdate) {
+                        Button(
+                            onClick = installSession::startLiveUpdate,
+                            modifier = Modifier.testTag("dialog_open_update_button")
+                        ) {
+                            Text("Update & Install")
+                        }
+                    } else {
+                        Button(
+                            onClick = onCheckNow,
+                            enabled = !isChecking,
+                            modifier = Modifier.testTag("dialog_check_update_button")
+                        ) {
+                            Text(if (isChecking) "Checking..." else "Check Again")
+                        }
+                    }
                 }
             }
         },
         dismissButton = {
-            if (isMandatory) {
+            if (installSession.isBusy) {
+                TextButton(onClick = installSession::cancel) {
+                    Text("Cancel")
+                }
+            } else if (isMandatory) {
                 TextButton(
                     onClick = onCheckNow,
                     enabled = !isChecking
@@ -596,230 +1048,6 @@ fun AppUpdateDetailsDialog(
                     Text("Close")
                 }
             }
-        }
-    )
-}
-
-@Composable
-fun SuperAdminReleaseConfigDialog(
-    currentConfig: AppConfig,
-    onSave: (
-        latestVersionCode: Int,
-        latestVersionName: String,
-        minimumVersionCode: Int,
-        releaseNotes: String,
-        releaseUrl: String,
-        githubRepo: String
-    ) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val scope = rememberCoroutineScope()
-    var versionCodeText by remember(currentConfig.latestVersionCode) {
-        mutableStateOf(
-            if (currentConfig.latestVersionCode > 0) currentConfig.latestVersionCode.toString()
-            else AppUpdateChecker.installedVersionCode().toString()
-        )
-    }
-    var versionNameText by remember(currentConfig.latestVersionName) {
-        mutableStateOf(
-            currentConfig.latestVersionName.ifBlank { AppUpdateChecker.installedVersionName() }
-        )
-    }
-    var minCodeText by remember(currentConfig.minimumVersionCode) {
-        mutableStateOf(
-            if (currentConfig.minimumVersionCode > 0) currentConfig.minimumVersionCode.toString() else "0"
-        )
-    }
-    var githubRepoText by remember(currentConfig.githubRepo, currentConfig.releaseUrl) {
-        mutableStateOf(AppUpdateChecker.resolveEffectiveGitHubRepo(currentConfig))
-    }
-    var releaseUrlText by remember(currentConfig.releaseUrl) {
-        mutableStateOf(currentConfig.releaseUrl)
-    }
-    var releaseNotesText by remember(currentConfig.releaseNotes) {
-        mutableStateOf(currentConfig.releaseNotes)
-    }
-    var fetchingGitHub by remember { mutableStateOf(false) }
-    var fetchFeedback by remember { mutableStateOf<String?>(null) }
-
-    val parsedCode = versionCodeText.trim().toIntOrNull()
-    val parsedMinCode = minCodeText.trim().toIntOrNull()
-    val normalizedRepo = AppUpdateChecker.normalizeGitHubRepoSlug(githubRepoText)
-    val repoValid = githubRepoText.isBlank() || normalizedRepo.isNotBlank()
-    val urlValid = releaseUrlText.isBlank() || AppUpdateChecker.isValidHttpsUrl(releaseUrlText)
-    val canSave = parsedCode != null && parsedCode >= 0 &&
-        parsedMinCode != null && parsedMinCode >= 0 &&
-        versionNameText.trim().isNotBlank() &&
-        repoValid && urlValid
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .widthIn(max = 520.dp)
-            .safeDrawingPadding()
-            .padding(horizontal = 24.dp, vertical = 16.dp),
-        icon = {
-            Icon(Icons.Filled.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-        },
-        title = { Text("Publish App Release Status") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Link your public GitHub repo (owner/repo or full GitHub URL) or publish release details so Super Admin, Admins, and Workers receive automatic update alerts.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = githubRepoText,
-                    onValueChange = { if (it.length <= 200) githubRepoText = it },
-                    label = { Text("GitHub Repo (owner/repo or URL)") },
-                    isError = !repoValid,
-                    supportingText = if (!repoValid) {
-                        { Text("Use owner/repo or https://github.com/owner/repo") }
-                    } else if (normalizedRepo.isNotBlank() && normalizedRepo != githubRepoText.trim()) {
-                        { Text("Will save as: $normalizedRepo") }
-                    } else null,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("release_github_repo_input")
-                )
-                if (normalizedRepo.isNotBlank()) {
-                    OutlinedButton(
-                        onClick = {
-                            fetchingGitHub = true
-                            fetchFeedback = null
-                            scope.launch {
-                                val res = AppUpdateChecker.fetchLatestGitHubRelease(normalizedRepo)
-                                fetchingGitHub = false
-                                res.fold(
-                                    onSuccess = { snap ->
-                                        if (snap == null) {
-                                            fetchFeedback = "No published GitHub Releases found in $normalizedRepo yet."
-                                        } else {
-                                            val cleanTag = snap.tagName.trim().removePrefix("v").removePrefix("V")
-                                            if (cleanTag.isNotBlank()) {
-                                                versionNameText = cleanTag
-                                                AppUpdateChecker.deriveVersionCodeFromTag(cleanTag)?.let { derived ->
-                                                    versionCodeText = derived.toString()
-                                                }
-                                            }
-                                            val url = snap.apkDownloadUrl?.takeIf { it.isNotBlank() }
-                                                ?: snap.htmlUrl.takeIf { it.isNotBlank() }
-                                            if (!url.isNullOrBlank()) {
-                                                releaseUrlText = url
-                                            }
-                                            if (snap.releaseNotes.isNotBlank()) {
-                                                releaseNotesText = snap.releaseNotes
-                                            }
-                                            githubRepoText = normalizedRepo
-                                            fetchFeedback = "Loaded release ${snap.tagName} from $normalizedRepo. Tap Publish to notify all devices."
-                                        }
-                                    },
-                                    onFailure = { err ->
-                                        fetchFeedback = "Fetch failed: ${err.localizedMessage ?: "Check repo visibility & internet."}"
-                                    }
-                                )
-                            }
-                        },
-                        enabled = !fetchingGitHub,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("fetch_github_release_button")
-                    ) {
-                        if (fetchingGitHub) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Fetching Latest Release...")
-                        } else {
-                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Fetch Latest Release from GitHub")
-                        }
-                    }
-                }
-                fetchFeedback?.let { msg ->
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (msg.startsWith("Loaded")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                    )
-                }
-                OutlinedTextField(
-                    value = versionNameText,
-                    onValueChange = { if (it.length <= 40) versionNameText = it },
-                    label = { Text("Latest Version Name (e.g. 1.0.3)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("release_version_name_input")
-                )
-                OutlinedTextField(
-                    value = versionCodeText,
-                    onValueChange = { if (it.length <= 7 && it.all(Char::isDigit)) versionCodeText = it },
-                    label = { Text("Latest Build Code (integer)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("release_version_code_input")
-                )
-                OutlinedTextField(
-                    value = minCodeText,
-                    onValueChange = { if (it.length <= 7 && it.all(Char::isDigit)) minCodeText = it },
-                    label = { Text("Minimum Required Build Code (0 = optional)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("release_min_code_input")
-                )
-                OutlinedTextField(
-                    value = releaseUrlText,
-                    onValueChange = { if (it.length <= 500) releaseUrlText = it },
-                    label = { Text("Download / Release URL (https://...)") },
-                    isError = !urlValid,
-                    supportingText = if (!urlValid) {
-                        { Text("URL must begin with https://") }
-                    } else null,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("release_url_input")
-                )
-                OutlinedTextField(
-                    value = releaseNotesText,
-                    onValueChange = { if (it.length <= 800) releaseNotesText = it },
-                    label = { Text("Release Notes (What's New)") },
-                    minLines = 2,
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth().testTag("release_notes_input")
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onSave(
-                        parsedCode ?: 0,
-                        versionNameText.trim(),
-                        parsedMinCode ?: 0,
-                        releaseNotesText.trim(),
-                        releaseUrlText.trim(),
-                        normalizedRepo
-                    )
-                    onDismiss()
-                },
-                enabled = canSave,
-                modifier = Modifier.testTag("save_release_config_button")
-            ) {
-                Text("Publish")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
 }
@@ -850,7 +1078,7 @@ private fun UpdateMetaRow(label: String, value: String) {
 class AppUpdateController(
     report: AppUpdateReport,
     private val triggerCheck: () -> Unit,
-    private val openDialog: () -> Unit,
+    private val openDialog: (autoStartInstall: Boolean) -> Unit,
     private val closeDialog: () -> Unit
 ) {
     var report: AppUpdateReport by mutableStateOf(report)
@@ -859,9 +1087,15 @@ class AppUpdateController(
         internal set
     var showDetailsDialog: Boolean by mutableStateOf(false)
         internal set
+    var autoStartInstallInDialog: Boolean by mutableStateOf(false)
+        internal set
 
     fun checkNow() = triggerCheck()
-    fun openDetails() = openDialog()
+    fun openDetails() = openDialog(false)
+    fun openAndStartLiveUpdate() = openDialog(true)
+    fun consumeAutoStartInstall() {
+        autoStartInstallInDialog = false
+    }
     fun dismissDetails() = closeDialog()
 }
 
@@ -1020,26 +1254,29 @@ fun rememberAppUpdateController(
                     restartIfRunning = true
                 )
             },
-            openDialog = {
+            openDialog = { autoStart ->
+                controller.autoStartInstallInDialog = autoStart
                 controller.showDetailsDialog = true
-                runCheck(
-                    showModalAfter = false,
-                    allowStartupPrompt = false,
-                    forceOsNotify = false,
-                    restartIfRunning = false
-                )
+                if (!autoStart) {
+                    runCheck(
+                        showModalAfter = false,
+                        allowStartupPrompt = false,
+                        forceOsNotify = false,
+                        restartIfRunning = false
+                    )
+                }
             },
-            closeDialog = { controller.showDetailsDialog = false }
+            closeDialog = {
+                controller.autoStartInstallInDialog = false
+                controller.showDetailsDialog = false
+            }
         )
     }
 
-    // Create update notification channel eagerly, auto-sync build repo for Super Admin, & run startup check
+    // Create update notification channel eagerly, auto-sync build repo & clean stale manual release for Super Admin, & run startup check
     LaunchedEffect(Unit) {
         AppUpdateNotificationHelper.ensureChannel(context)
-        val builtInRepo = AppUpdateChecker.defaultGitHubRepo()
-        if (builtInRepo.isNotBlank()) {
-            repository.syncDefaultGitHubRepoIfUnset(builtInRepo)
-        }
+        repository.syncAutomaticUpdateConfig(AppUpdateChecker.defaultGitHubRepo())
         if (autoPromptOnStartup) {
             runCheck(showModalAfter = false, allowStartupPrompt = true, restartIfRunning = true)
         }

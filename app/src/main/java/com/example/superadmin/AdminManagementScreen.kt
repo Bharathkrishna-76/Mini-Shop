@@ -364,8 +364,9 @@ fun AdminManagementScreen(
                                 LicenseStatus.EXPIRED -> customColors.warning
                             }
                             val daysLeft = admin.daysRemaining()
+                            val cloudTag = if (admin.isCloudClockVerified()) " • Cloud Clock" else ""
                             val expiryText = if (admin.licenseExpiresAtMillis > 0L) {
-                                "${BillPulseRepository.formatEpochDate(admin.licenseExpiresAtMillis)} (${daysLeft}d left)"
+                                "${BillPulseRepository.formatEpochDate(admin.licenseExpiresAtMillis)} (${daysLeft}d left$cloudTag)"
                             } else {
                                 "Active License"
                             }
@@ -724,6 +725,12 @@ private fun AddOrEditAdminDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Text(
+                        text = "Synced directly to Firebase Cloud Clock with server-side anti-tamper security.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = customColors.success,
+                        modifier = Modifier.testTag("admin_license_cloud_clock_notice")
+                    )
                 }
             }
         },
@@ -829,6 +836,12 @@ private fun RenewLicenseDialog(
                     label = { Text("Renewal Note (Optional)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "Renewal expiry is calculated using Firebase Cloud Clock (tamper-protected).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalBillPulseColors.current.success,
+                    modifier = Modifier.testTag("renew_license_cloud_clock_notice")
                 )
             }
         },

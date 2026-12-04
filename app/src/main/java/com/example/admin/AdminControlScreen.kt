@@ -62,7 +62,6 @@ import com.example.ui.components.responsiveHorizontalPadding
 import com.example.update.AppUpdateChecker
 import com.example.update.AppUpdateReport
 import com.example.update.AppUpdateSettingsSection
-import com.example.update.SuperAdminReleaseConfigDialog
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -80,7 +79,6 @@ fun AdminControlScreen(
     updateReport: AppUpdateReport? = null,
     isCheckingUpdate: Boolean = false,
     onCheckUpdate: (() -> Unit)? = null,
-    onPublishReleaseInfo: ((Int, String, Int, String, String, String) -> Unit)? = null,
     onResetWorkspaceData: ((DataResetSelection) -> Unit)? = null
 ) {
     val customColors = LocalBillPulseColors.current
@@ -91,20 +89,11 @@ fun AdminControlScreen(
         )
     }
     var showGlobalKillConfirm by remember { mutableStateOf(false) }
-    var showReleaseEditor by remember { mutableStateOf(false) }
     var showDataResetDialog by remember { mutableStateOf(false) }
     var auditQuery by remember { mutableStateOf("") }
     val timeFormatter = remember { SimpleDateFormat("MMM dd, HH:mm", Locale.US) }
     val effectiveReport = updateReport ?: remember(appConfig) {
         AppUpdateChecker.evaluateAppUpdateStatus(appConfig = appConfig)
-    }
-
-    if (showReleaseEditor && isSuperAdmin && onPublishReleaseInfo != null) {
-        SuperAdminReleaseConfigDialog(
-            currentConfig = appConfig,
-            onSave = onPublishReleaseInfo,
-            onDismiss = { showReleaseEditor = false }
-        )
     }
 
     if (showDataResetDialog && onResetWorkspaceData != null) {
@@ -332,11 +321,7 @@ fun AdminControlScreen(
                     AppUpdateSettingsSection(
                         report = effectiveReport,
                         isChecking = isCheckingUpdate,
-                        onCheckNow = { onCheckUpdate?.invoke() },
-                        isSuperAdmin = isSuperAdmin,
-                        onOpenReleaseEditor = if (isSuperAdmin && onPublishReleaseInfo != null) {
-                            { showReleaseEditor = true }
-                        } else null
+                        onCheckNow = { onCheckUpdate?.invoke() }
                     )
                 }
 

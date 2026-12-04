@@ -107,7 +107,7 @@ test("Single Super Admin manages Admins & Licenses; only @gmail.com accepted; de
     })
   );
 
-  // Super Admin creates Admin 2 with active license
+  // Super Admin creates Admin 2 with active license anchored to Firebase Cloud Clock
   await assertSucceeds(
     superDb.collection("admins").doc("admin_doc_2").set({
       ownerId: SUPER_ADMIN_UID,
@@ -123,6 +123,9 @@ test("Single Super Admin manages Admins & Licenses; only @gmail.com accepted; de
       licenseStatus: "ACTIVE",
       licenseStartedAtMillis: nowMs,
       licenseExpiresAtMillis: futureMs,
+      licenseDurationDays: 365,
+      licenseClockSource: "FIREBASE_SERVER",
+      licenseSyncedAt: past,
       licenseNotes: "Initial 1-year license",
       createdAt: past,
       updatedAt: past,
@@ -280,12 +283,15 @@ test("Single Super Admin manages Admins & Licenses; only @gmail.com accepted; de
     })
   );
 
-  // Super Admin renews & activates Admin 2 license -> Admin 2 regains access & can request delete / delete shop & worker
+  // Super Admin renews & activates Admin 2 license synced to Firebase Cloud Clock -> Admin 2 regains access & can request delete / delete shop & worker
   await assertSucceeds(
     superDb.collection("admins").doc("admin_doc_2").update({
       licenseStatus: "ACTIVE",
       licensePlan: "MONTHLY_30",
       licenseExpiresAtMillis: Date.now() + 30 * 24 * 60 * 60 * 1000,
+      licenseDurationDays: 30,
+      licenseClockSource: "FIREBASE_SERVER",
+      licenseSyncedAt: new Date(Date.now() - 300),
       updatedAt: new Date(Date.now() - 300),
     })
   );
@@ -690,11 +696,14 @@ test("Firebase server-time (request.time) blocks expired Admin licenses and enfo
     })
   );
 
-  // 2. Super Admin extends Admin 2's license using future timestamp -> Admin 2 immediately regains Shop & Worker creation
+  // 2. Super Admin extends Admin 2's license synced to Firebase Cloud Clock -> Admin 2 immediately regains Shop & Worker creation
   await assertSucceeds(
     superDb.collection("admins").doc("expired_admin_doc").update({
       licenseStatus: "ACTIVE",
       licenseExpiresAtMillis: Date.now() + 30 * 86_400_000,
+      licenseDurationDays: 30,
+      licenseClockSource: "FIREBASE_SERVER",
+      licenseSyncedAt: new Date(Date.now() - 100),
       updatedAt: new Date(Date.now() - 100),
     })
   );
@@ -878,7 +887,7 @@ test("Super Admin addAdmin succeeds with google.com provider claim, exact Kotlin
   const nowMs = Date.now();
   const past = new Date(nowMs - 2000);
 
-  // 1. Super Admin adds a new Admin with exact Kotlin payload fields including licenseNotes
+  // 1. Super Admin adds a new Admin with exact Kotlin payload fields including Firebase Cloud Clock metadata & licenseNotes
   const newAdminDoc = superDb.collection("admins").doc("new_admin_from_super");
   await assertSucceeds(
     newAdminDoc.set({
@@ -894,7 +903,10 @@ test("Super Admin addAdmin succeeds with google.com provider claim, exact Kotlin
       licenseStatus: "ACTIVE",
       licensePlan: "MONTHLY_30",
       licenseStartedAtMillis: nowMs - 1000,
-      licenseExpiresAtMillis: nowMs + 30 * 86_400_000,
+      licenseExpiresAtMillis: nowMs - 1000 + 30 * 86_400_000,
+      licenseDurationDays: 30,
+      licenseClockSource: "FIREBASE_SERVER",
+      licenseSyncedAt: past,
       licenseNotes: "Issued on onboarding",
       createdAt: past,
       updatedAt: past,
@@ -1070,5 +1082,160 @@ test("Super Admin addAdmin succeeds with google.com provider claim, exact Kotlin
   // Owner admin can delete own worker
   await assertSucceeds(admin2Db.collection("workers").doc("admin2_worker_edit").delete());
 });
+
+test("Firebase Cloud Clock sync (clock_sync/{uid}) and anti-tamper license bounds on creation and renewal", async () => {
+  const superDb = testEnv
+    .authenticatedContext(SUPER_ADMIN_UID, { email: SUPER_ADMIN_EMAIL, email_verified: true })
+    .firestore();
+  const admin2Db = testEnv
+    .authenticatedContext(ADMIN_2_UID, { email: ADMIN_2_EMAIL, email_verified: true })
+    .firestore();
+  const nowMs = Date.now();
+  const past = new Date(nowMs - 1500);
+  const futureDate = new Date(nowMs + 3_600_000);
+
+  // 1. Owner-only clock_sync/{uid} probe works with server timestamp (<= request.time)
+  await assertSucceeds(
+    superDb.collection("clock_sync").doc(SUPER_ADMIN_UID).set({
+      uid: SUPER_ADMIN_UID,
+      serverTime: past,
+    })
+  );
+  await assertSucceeds(superDb.collection("clock_sync").doc(SUPER_ADMIN_UID).get());
+  await assertSucceeds(
+    admin2Db.collection("clock_sync").doc(ADMIN_2_UID).set({
+      uid: ADMIN_2_UID,
+      serverTime: past,
+    })
+  );
+
+  // Reject cross-user read/write, list, delete, or future-tampered serverTime on clock_sync
+  await assertFails(admin2Db.collection("clock_sync").doc(SUPER_ADMIN_UID).get());
+  await assertFails(
+    admin2Db.collection("clock_sync").doc(SUPER_ADMIN_UID).set({
+      uid: SUPER_ADMIN_UID,
+      serverTime: past,
+    })
+  );
+  await assertFails(admin2Db.collection("clock_sync").get());
+  await assertFails(admin2Db.collection("clock_sync").doc(ADMIN_2_UID).delete());
+  await assertFails(
+    admin2Db.collection("clock_sync").doc(ADMIN_2_UID).set({
+      uid: ADMIN_2_UID,
+      serverTime: futureDate,
+    })
+  );
+
+  // 2. Reject creating a license with future-tampered licenseStartedAtMillis (+1 day ahead of Firebase clock)
+  await assertFails(
+    superDb.collection("admins").doc("tampered_future_start").set({
+      ownerId: SUPER_ADMIN_UID,
+      adminUid: "",
+      name: "Tamper Test",
+      email: "tamper.start@gmail.com",
+      businessName: "Tamper Co",
+      mobile: "9999900001",
+      role: "ADMIN",
+      status: "ACTIVE",
+      licenseKey: "BP-26-9900-1111",
+      licensePlan: "MONTHLY_30",
+      licenseStatus: "ACTIVE",
+      licenseStartedAtMillis: nowMs + 86_400_000,
+      licenseExpiresAtMillis: nowMs + 31 * 86_400_000,
+      licenseDurationDays: 30,
+      licenseClockSource: "FIREBASE_SERVER",
+      licenseSyncedAt: past,
+      licenseNotes: "",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // 3. Reject creating a license where expiry exceeds declared licenseDurationDays (inflated expiry tamper)
+  await assertFails(
+    superDb.collection("admins").doc("tampered_inflated_expiry").set({
+      ownerId: SUPER_ADMIN_UID,
+      adminUid: "",
+      name: "Inflated Test",
+      email: "tamper.expiry@gmail.com",
+      businessName: "Tamper Co",
+      mobile: "9999900002",
+      role: "ADMIN",
+      status: "ACTIVE",
+      licenseKey: "BP-26-9900-2222",
+      licensePlan: "MONTHLY_30",
+      licenseStatus: "ACTIVE",
+      licenseStartedAtMillis: nowMs - 1000,
+      licenseExpiresAtMillis: nowMs + 365 * 86_400_000,
+      licenseDurationDays: 30,
+      licenseClockSource: "FIREBASE_SERVER",
+      licenseSyncedAt: past,
+      licenseNotes: "",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // 4. Reject creating a license with future-tampered licenseSyncedAt or non-server clock source
+  await assertFails(
+    superDb.collection("admins").doc("tampered_clock_source").set({
+      ownerId: SUPER_ADMIN_UID,
+      adminUid: "",
+      name: "Local Clock Test",
+      email: "tamper.clock@gmail.com",
+      businessName: "Tamper Co",
+      mobile: "9999900003",
+      role: "ADMIN",
+      status: "ACTIVE",
+      licenseKey: "BP-26-9900-3333",
+      licensePlan: "MONTHLY_30",
+      licenseStatus: "ACTIVE",
+      licenseStartedAtMillis: nowMs - 1000,
+      licenseExpiresAtMillis: nowMs - 1000 + 30 * 86_400_000,
+      licenseDurationDays: 30,
+      licenseClockSource: "DEVICE_LOCAL",
+      licenseSyncedAt: past,
+      licenseNotes: "",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // 5. Valid server-clock-synced creation SUCCEEDS, and inflated renewal FAILS
+  await assertSucceeds(
+    superDb.collection("admins").doc("verified_cloud_admin").set({
+      ownerId: SUPER_ADMIN_UID,
+      adminUid: "",
+      name: "Cloud Verified Admin",
+      email: "cloud.verified@gmail.com",
+      businessName: "Verified Store",
+      mobile: "9999900004",
+      role: "ADMIN",
+      status: "ACTIVE",
+      licenseKey: "BP-26-9900-4444",
+      licensePlan: "MONTHLY_30",
+      licenseStatus: "ACTIVE",
+      licenseStartedAtMillis: nowMs - 1000,
+      licenseExpiresAtMillis: nowMs - 1000 + 30 * 86_400_000,
+      licenseDurationDays: 30,
+      licenseClockSource: "FIREBASE_SERVER",
+      licenseSyncedAt: past,
+      licenseNotes: "Cloud verified",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  // Attempting to renew by +365 days while declaring licenseDurationDays = 30 MUST FAIL
+  await assertFails(
+    superDb.collection("admins").doc("verified_cloud_admin").update({
+      licenseExpiresAtMillis: nowMs + 400 * 86_400_000,
+      licenseDurationDays: 30,
+      licenseClockSource: "FIREBASE_SERVER",
+      licenseSyncedAt: new Date(Date.now() - 100),
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+});
+
 
 

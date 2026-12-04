@@ -108,14 +108,8 @@ object AppUpdateNotificationHelper {
         ensureChannel(appCtx)
 
         val (title, body) = buildNotificationContent(report)
-        val targetIntent = if (!report.downloadUrl.isNullOrBlank() && AppUpdateChecker.isValidHttpsUrl(report.downloadUrl)) {
-            Intent(Intent.ACTION_VIEW, report.downloadUrl.toUri()).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        } else {
-            Intent(appCtx, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            }
+        val targetIntent = Intent(appCtx, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
 
         val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -137,13 +131,11 @@ object AppUpdateNotificationHelper {
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent)
 
-            if (!report.downloadUrl.isNullOrBlank() && AppUpdateChecker.isValidHttpsUrl(report.downloadUrl)) {
-                builder.addAction(
-                    R.drawable.ic_stat_update,
-                    "Download APK",
-                    pendingIntent
-                )
-            }
+            builder.addAction(
+                R.drawable.ic_stat_update,
+                "Update Live",
+                pendingIntent
+            )
 
             NotificationManagerCompat.from(appCtx).notify(NOTIFICATION_ID, builder.build())
             prefs?.edit()?.putString(KEY_LAST_NOTIFIED_VERSION, key)?.apply()

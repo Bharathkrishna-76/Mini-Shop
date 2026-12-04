@@ -978,7 +978,7 @@ class BillPulseRobolectricModuleTests {
 
     // Module 14: App Update Status across Super Admin, Admin, and Worker
     @Test
-    fun `module 14 settings displays live update check for worker and allows super admin release publishing`() {
+    fun `module 14 settings displays automatic update check and hides manual publish button for all roles`() {
         val sampleConfig = AppConfig(
             latestVersionCode = 9999,
             latestVersionName = "9.9.9",
@@ -992,8 +992,6 @@ class BillPulseRobolectricModuleTests {
             appConfig = sampleConfig
         )
         var checkClicked = 0
-        var publishedVersion = ""
-        var publishedCode = 0
         var isSuperAdmin by mutableStateOf(false)
 
         composeTestRule.setContent {
@@ -1015,11 +1013,7 @@ class BillPulseRobolectricModuleTests {
                     updateReport = report,
                     isCheckingUpdate = false,
                     onCheckUpdate = { checkClicked++ },
-                    isSuperAdmin = isSuperAdmin,
-                    onPublishReleaseInfo = { code, name, _, _, _, _ ->
-                        publishedCode = code
-                        publishedVersion = name
-                    }
+                    isSuperAdmin = isSuperAdmin
                 )
             }
         }
@@ -1029,22 +1023,13 @@ class BillPulseRobolectricModuleTests {
         composeTestRule.onNodeWithTag("check_app_update_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         assertEquals(1, checkClicked)
+        composeTestRule.onNodeWithTag("open_update_link_button").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("manage_release_config_button").assertDoesNotExist()
 
         isSuperAdmin = true
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("manage_release_config_button").performScrollTo().assertIsDisplayed().performClick()
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("release_version_name_input").performTextClearance()
-        composeTestRule.onNodeWithTag("release_version_name_input").performTextInput("2.1.0")
-        composeTestRule.onNodeWithTag("release_version_code_input").performTextClearance()
-        composeTestRule.onNodeWithTag("release_version_code_input").performTextInput("12")
-        composeTestRule.onNodeWithTag("save_release_config_button").assertIsEnabled().performClick()
-        composeTestRule.waitForIdle()
-
-        assertEquals(12, publishedCode)
-        assertEquals("2.1.0", publishedVersion)
+        // Manual Publish Release Info button is intentionally removed for Super Admin as well
+        composeTestRule.onNodeWithTag("manage_release_config_button").assertDoesNotExist()
     }
 
     @Test

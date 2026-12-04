@@ -77,7 +77,7 @@ internal fun evaluateRoleAccessDecision(
     adminAccount: AdminAccount?,
     worker: Worker?,
     workerWorkspace: Workspace?,
-    nowMillis: Long = System.currentTimeMillis()
+    nowMillis: Long = com.example.firebase.FirebaseServerClock.nowMillis()
 ): RoleAccessDecision {
     val cleanEmail = userEmail.trim().lowercase(java.util.Locale.US)
     if (cleanEmail == BillPulseRepository.SUPER_ADMIN_EMAIL) {
@@ -222,6 +222,8 @@ class AuthViewModel(
                 val userEmail = user.email?.trim()?.lowercase(java.util.Locale.US).orEmpty()
 
                 if (userEmail == BillPulseRepository.SUPER_ADMIN_EMAIL) {
+                    // Best-effort sync of Firebase Cloud Clock so Super Admin license views match server UTC time
+                    repository.syncFirebaseServerTimeMillis()
                     val existingWs = repository.getWorkspaceOnce(user.uid)
                     if (existingWs != null) {
                         repository.ensureDefaultShopIfEmpty(user.uid)
@@ -256,16 +258,33 @@ class AuthViewModel(
                     return@launch
                 }
 
-                val adminAccount = repository.findAdminForCurrentUser()
+                val adminAccount = repository.findAdminForCurrentUser(fromServerOnly = true)
                 val worker = if (adminAccount == null) repository.findWorkerForCurrentUser() else null
                 val workerWs = if (worker != null && worker.statusEnum() == WorkerStatus.ACTIVE) {
                     repository.getWorkspaceOnce(worker.ownerId)
                 } else null
 
-                when (val decision = evaluateRoleAccessDecision(userEmail, adminAccount, worker, workerWs)) {
+                // Fail-closed Firebase Cloud Clock verification for Admin accounts to prevent device-clock rollback tampering
+                val verifiedNowMillis = if (adminAccount != null) {
+                    val clockResult = repository.syncFirebaseServerTimeMillis()
+                    if (clockResult.isFailure) {
+                        denyUnauthorizedLogin(
+                            "Login Denied: Unable to verify license with Firebase Cloud Clock. Check your internet connection and try again."
+                        )
+                        return@launch
+                    }
+                    clockResult.getOrThrow()
+                } else {
+                    com.example.firebase.FirebaseServerClock.nowMillis()
+                }
+
+                when (val decision = evaluateRoleAccessDecision(userEmail, adminAccount, worker, workerWs, nowMillis = verifiedNowMillis)) {
                     RoleAccessDecision.SuperAdminAccess -> Unit
                     is RoleAccessDecision.Denied -> {
-                        denyUnauthorizedLogin(decision.reason)
+                        val clockNote = if (adminAccount != null && com.example.firebase.FirebaseServerClock.isDeviceClockTampered) {
+                            " (Device clock mismatch detected; verified via Firebase Cloud Clock.)"
+                        } else ""
+                        denyUnauthorizedLogin(decision.reason + clockNote)
                     }
                     is RoleAccessDecision.AdminAccess -> {
                         val acct = decision.adminAccount

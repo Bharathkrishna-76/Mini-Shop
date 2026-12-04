@@ -73,6 +73,7 @@ object AppUpdateChecker {
     private val ATOM_ENTRY_REGEX = Regex("<entry\\b[^>]*>(.*?)</entry>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
     private val ATOM_LINK_REGEX = Regex("<link[^>]+href=\"([^\"]+/releases/tag/[^\"]+)\"", RegexOption.IGNORE_CASE)
     private val ATOM_TITLE_REGEX = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val EXPANDED_APK_HREF_REGEX = Regex("href=\"([^\"]+/releases/download/[^\"]+\\.apk)\"", RegexOption.IGNORE_CASE)
 
     fun installedVersionCode(): Int = BuildConfig.VERSION_CODE
 
@@ -170,36 +171,50 @@ object AppUpdateChecker {
         }
 
         val installedSemVer = parseSemVer(installedVersionName)
-        val ghSemVer = githubRelease?.tagName?.let { parseSemVer(it) }
-        val cfgSemVer = parseSemVer(appConfig.latestVersionName)
+        val hasValidManualUrl = isValidHttpsUrl(appConfig.releaseUrl)
+        // Ignore stale manual Firestore release entries that have no valid HTTPS download URL
+        // and no newer build code (e.g. an old manual "1.2 (Build 1)" entry left in Firestore).
+        val ignoreStaleManualEntry = githubRelease == null &&
+            !hasValidManualUrl &&
+            appConfig.latestVersionCode <= installedVersionCode &&
+            appConfig.minimumVersionCode <= installedVersionCode
 
-        val effectiveLatestCode = appConfig.latestVersionCode.takeIf { it > 0 }
+        val effectiveLatestCode = when {
+            githubRelease != null -> null
+            ignoreStaleManualEntry -> null
+            else -> appConfig.latestVersionCode.takeIf { it > 0 }
+        }
         val effectiveLatestName = when {
-            githubRelease != null && (cfgSemVer == null || (ghSemVer != null && compareSemVer(ghSemVer, cfgSemVer) >= 0)) ->
-                githubRelease.tagName.trim().ifBlank { githubRelease.title.trim() }
+            githubRelease != null ->
+                githubRelease.tagName.trim().ifBlank { githubRelease.title.trim() }.ifBlank { null }
+            ignoreStaleManualEntry -> null
             appConfig.latestVersionName.isNotBlank() -> appConfig.latestVersionName.trim()
             else -> null
         }
 
         val effectiveNotes = when {
-            !githubRelease?.releaseNotes.isNullOrBlank() && appConfig.releaseNotes.isBlank() ->
-                githubRelease!!.releaseNotes.trim()
+            githubRelease != null -> githubRelease.releaseNotes.trim()
+            ignoreStaleManualEntry -> ""
             appConfig.releaseNotes.isNotBlank() -> appConfig.releaseNotes.trim()
-            !githubRelease?.releaseNotes.isNullOrBlank() -> githubRelease!!.releaseNotes.trim()
             else -> ""
         }
 
-        val effectiveUrl = listOfNotNull(
-            githubRelease?.apkDownloadUrl?.trim(),
-            appConfig.releaseUrl.trim().takeIf { it.isNotBlank() },
-            githubRelease?.htmlUrl?.trim(),
-            checkedRepoSlug.takeIf { it.isNotBlank() }?.let { "https://github.com/$it/releases/latest" }
-        ).firstOrNull { isValidHttpsUrl(it) }
+        val effectiveUrl = when {
+            githubRelease != null -> listOfNotNull(
+                githubRelease.apkDownloadUrl?.trim(),
+                githubRelease.htmlUrl.trim(),
+                checkedRepoSlug.takeIf { it.isNotBlank() }?.let { "https://github.com/$it/releases/latest" }
+            ).firstOrNull { isValidHttpsUrl(it) }
+            ignoreStaleManualEntry -> checkedRepoSlug.takeIf { it.isNotBlank() }?.let { "https://github.com/$it/releases/latest" }
+            else -> listOfNotNull(
+                appConfig.releaseUrl.trim().takeIf { it.isNotBlank() },
+                checkedRepoSlug.takeIf { it.isNotBlank() }?.let { "https://github.com/$it/releases/latest" }
+            ).firstOrNull { isValidHttpsUrl(it) }
+        }
 
         val sourceLabel = when {
-            githubRelease != null && appConfig.latestVersionCode > 0 -> "Cloud & GitHub Releases"
             githubRelease != null -> "GitHub Releases"
-            appConfig.latestVersionCode > 0 || appConfig.latestVersionName.isNotBlank() || appConfig.minimumVersionCode > 0 ->
+            !ignoreStaleManualEntry && (appConfig.latestVersionCode > 0 || appConfig.latestVersionName.isNotBlank() || appConfig.minimumVersionCode > 0) ->
                 "Cloud Release Config"
             checkedRepoSlug.isNotBlank() -> "GitHub ($checkedRepoSlug)"
             else -> "Installed Build"
@@ -261,7 +276,7 @@ object AppUpdateChecker {
 
         if (effectiveLatestCode == null && effectiveLatestName.isNullOrBlank()) {
             val detail = if (checkedRepoSlug.isBlank()) {
-                "No GitHub repo or Cloud Release Config linked yet. Super Admin can link owner/repo in Settings → Publish Release Info."
+                "Automatic updates activate when installed from a GitHub Release build."
             } else {
                 "No published GitHub Releases found yet in $checkedRepoSlug."
             }
@@ -451,6 +466,33 @@ object AppUpdateChecker {
         }
     }
 
+    internal fun parseApkDownloadUrlFromExpandedAssets(html: String): String? {
+        if (html.isBlank()) return null
+        val match = EXPANDED_APK_HREF_REGEX.find(html) ?: return null
+        val rawHref = match.groupValues.getOrNull(1)?.trim().orEmpty()
+        if (rawHref.isBlank()) return null
+        val candidate = when {
+            rawHref.startsWith("https://", ignoreCase = true) -> rawHref
+            rawHref.startsWith("/") -> "https://github.com$rawHref"
+            else -> return null
+        }
+        return candidate.takeIf { isValidHttpsUrl(it) && it.endsWith(".apk", ignoreCase = true) }
+    }
+
+    private fun fetchApkUrlFromExpandedAssets(cleanRepo: String, tagName: String): String? {
+        if (cleanRepo.isBlank() || tagName.isBlank()) return null
+        return runCatching {
+            val encodedTag = java.net.URLEncoder.encode(tagName.trim(), "UTF-8").replace("+", "%20")
+            val (code, body, _) = queryEndpoint(
+                endpointUrl = "https://github.com/$cleanRepo/releases/expanded_assets/$encodedTag",
+                acceptHeader = "text/html"
+            )
+            if (code in 200..299 && body.isNotBlank()) {
+                parseApkDownloadUrlFromExpandedAssets(body)
+            } else null
+        }.getOrNull()
+    }
+
     private fun fetchLatestViaPublicWeb(cleanRepo: String): GitHubReleaseSnapshot? {
         // Tier 2: Public Atom feed (no API rate limit, includes both regular releases & prereleases)
         val atomResult = runCatching {
@@ -462,7 +504,10 @@ object AppUpdateChecker {
                 parseAtomFeedLatestRelease(body, cleanRepo)
             } else null
         }.getOrNull()
-        if (atomResult != null) return atomResult
+        if (atomResult != null) {
+            val resolvedApk = atomResult.apkDownloadUrl ?: fetchApkUrlFromExpandedAssets(cleanRepo, atomResult.tagName)
+            return atomResult.copy(apkDownloadUrl = resolvedApk)
+        }
 
         // Tier 3: Public /releases/latest HTTP 302 redirect (no API rate limit)
         return runCatching {
@@ -477,16 +522,47 @@ object AppUpdateChecker {
                 val tag = runCatching { URLDecoder.decode(rawTag, "UTF-8") }.getOrDefault(rawTag)
                 if (tag.isNotBlank()) {
                     val fullUrl = if (isValidHttpsUrl(loc)) loc else "https://github.com/$cleanRepo/releases/tag/$tag"
+                    val resolvedApk = fetchApkUrlFromExpandedAssets(cleanRepo, tag)
                     GitHubReleaseSnapshot(
                         tagName = tag,
                         title = "BillPulse $tag",
                         releaseNotes = "",
                         htmlUrl = fullUrl,
-                        apkDownloadUrl = null
+                        apkDownloadUrl = resolvedApk
                     )
                 } else null
             } else null
         }.getOrNull()
+    }
+
+    /**
+     * Resolves a direct downloadable `.apk` HTTPS URL for [report], even if [report.downloadUrl]
+     * currently points to a GitHub release HTML tag page.
+     */
+    suspend fun resolveDirectApkUrl(report: AppUpdateReport): String? = withContext(Dispatchers.IO) {
+        val candidate = report.downloadUrl?.trim().orEmpty()
+        if (isValidHttpsUrl(candidate) && candidate.substringBefore("?").endsWith(".apk", ignoreCase = true)) {
+            return@withContext candidate
+        }
+        val cleanRepo = report.checkedRepoSlug.takeIf { it.isNotBlank() }
+            ?: normalizeGitHubRepoSlug(candidate).takeIf { it.isNotBlank() }
+            ?: defaultGitHubRepo()
+        if (cleanRepo.isBlank()) return@withContext null
+
+        val tagFromUrl = candidate.substringAfter("/releases/tag/", "")
+            .substringBefore("?")
+            .substringBefore("#")
+            .takeIf { it.isNotBlank() }
+            ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+        val tagCandidate = tagFromUrl ?: report.latestVersionName?.trim()?.takeIf { it.isNotBlank() }
+
+        if (!tagCandidate.isNullOrBlank()) {
+            val fromAssets = fetchApkUrlFromExpandedAssets(cleanRepo, tagCandidate)
+            if (!fromAssets.isNullOrBlank()) return@withContext fromAssets
+        }
+
+        // Fallback: query latest release fresh to pick up the attached APK asset
+        fetchLatestGitHubRelease(cleanRepo).getOrNull()?.apkDownloadUrl?.takeIf { isValidHttpsUrl(it) }
     }
 
     suspend fun fetchLatestGitHubRelease(repoSlug: String): Result<GitHubReleaseSnapshot?> =

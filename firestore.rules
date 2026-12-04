@@ -45,11 +45,18 @@ service cloud.firestore {
       return /databases/$(database)/documents/admin_sessions/$(request.auth.uid);
     }
 
+    function maxNumber(a, b) {
+      return a >= b ? a : b;
+    }
+
     function isAdminDocActiveAndLicensed(adminData) {
       return adminData.status == 'ACTIVE' &&
              adminData.email == callerEmail() &&
              adminData.role == 'ADMIN' &&
              adminData.licenseStatus == 'ACTIVE' &&
+             adminData.licenseStartedAtMillis is number &&
+             adminData.licenseStartedAtMillis > 0 &&
+             adminData.licenseStartedAtMillis <= request.time.toMillis() + 120000 &&
              adminData.licenseExpiresAtMillis is number &&
              adminData.licenseExpiresAtMillis > request.time.toMillis();
     }
@@ -138,9 +145,44 @@ service cloud.firestore {
              data.licenseStatus in ['ACTIVE', 'DEACTIVATED', 'EXPIRED'] &&
              data.licenseStartedAtMillis is number && data.licenseStartedAtMillis > 0 &&
              data.licenseExpiresAtMillis is number && data.licenseExpiresAtMillis >= data.licenseStartedAtMillis &&
+             (data.licenseExpiresAtMillis - data.licenseStartedAtMillis) <= (3660 * 86400000) &&
+             (!('licenseDurationDays' in data) || (data.licenseDurationDays is int && data.licenseDurationDays >= 1 && data.licenseDurationDays <= 3650)) &&
+             (!('licenseClockSource' in data) || data.licenseClockSource == 'FIREBASE_SERVER') &&
+             (!('licenseSyncedAt' in data) || isValidServerTimestamp(data.licenseSyncedAt)) &&
              (!('licenseNotes' in data) || isBoundedString(data.licenseNotes, 0, 200)) &&
              isValidServerTimestamp(data.createdAt) &&
              isValidServerTimestamp(data.updatedAt);
+    }
+
+    // Anti-tamper Firebase Cloud Clock verification for every newly issued or renewed license
+    function isLicenseWithinServerClockBounds(data) {
+      return ('licenseSyncedAt' in data) &&
+             isValidServerTimestamp(data.licenseSyncedAt) &&
+             ('licenseClockSource' in data) &&
+             data.licenseClockSource == 'FIREBASE_SERVER' &&
+             ('licenseDurationDays' in data) &&
+             data.licenseDurationDays is int &&
+             data.licenseDurationDays >= 1 &&
+             data.licenseDurationDays <= 3650 &&
+             data.licenseStartedAtMillis <= request.time.toMillis() + 120000 &&
+             data.licenseExpiresAtMillis > data.licenseStartedAtMillis &&
+             data.licenseExpiresAtMillis <= request.time.toMillis() + (3660 * 86400000);
+    }
+
+    function isNewLicenseAnchoredToServerClock(data) {
+      let expectedExpiry = data.licenseStartedAtMillis + (data.licenseDurationDays * 86400000);
+      return isLicenseWithinServerClockBounds(data) &&
+             data.licenseStartedAtMillis >= request.time.toMillis() - 600000 &&
+             data.licenseStartedAtMillis <= request.time.toMillis() + 120000 &&
+             data.licenseExpiresAtMillis >= expectedExpiry - 120000 &&
+             data.licenseExpiresAtMillis <= expectedExpiry + 120000;
+    }
+
+    function isLicenseRenewalAnchoredToServerClock(oldData, newData) {
+      let baseMillis = maxNumber(request.time.toMillis(), oldData.licenseExpiresAtMillis);
+      let maxExpiry = baseMillis + (newData.licenseDurationDays * 86400000) + 120000;
+      return isLicenseWithinServerClockBounds(newData) &&
+             newData.licenseExpiresAtMillis <= maxExpiry;
     }
 
     function isValidAdminSession(data) {
@@ -293,18 +335,38 @@ service cloud.firestore {
       allow create: if isSuperAdmin() &&
                        isValidId(adminId) &&
                        incoming().ownerId == request.auth.uid &&
-                       incoming().keys().hasAll(['ownerId', 'adminUid', 'name', 'email', 'businessName', 'mobile', 'role', 'status', 'licenseKey', 'licensePlan', 'licenseStatus', 'licenseStartedAtMillis', 'licenseExpiresAtMillis', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['ownerId', 'adminUid', 'name', 'email', 'businessName', 'mobile', 'role', 'status', 'licenseKey', 'licensePlan', 'licenseStatus', 'licenseStartedAtMillis', 'licenseExpiresAtMillis', 'licenseNotes', 'createdAt', 'updatedAt']) &&
-                       isValidAdminAccount(incoming());
+                       incoming().keys().hasAll([
+                         'ownerId', 'adminUid', 'name', 'email', 'businessName', 'mobile', 'role', 'status',
+                         'licenseKey', 'licensePlan', 'licenseStatus', 'licenseStartedAtMillis', 'licenseExpiresAtMillis',
+                         'licenseDurationDays', 'licenseClockSource', 'licenseSyncedAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'ownerId', 'adminUid', 'name', 'email', 'businessName', 'mobile', 'role', 'status',
+                         'licenseKey', 'licensePlan', 'licenseStatus', 'licenseStartedAtMillis', 'licenseExpiresAtMillis',
+                         'licenseDurationDays', 'licenseClockSource', 'licenseSyncedAt', 'licenseNotes', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAdminAccount(incoming()) &&
+                       isNewLicenseAnchoredToServerClock(incoming());
       allow update: if isSignedIn() &&
                        isValidId(adminId) &&
                        incoming().ownerId == existing().ownerId &&
                        incoming().role == existing().role &&
                        incoming().createdAt == existing().createdAt &&
                        isValidAdminAccount(incoming()) && (
-                         // Tier 1: Single Super Admin manages all admins & licenses
+                         // Tier 1: Single Super Admin manages all admins & licenses with Firebase Cloud Clock verification
                          (isSuperAdmin() &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['adminUid', 'name', 'email', 'businessName', 'mobile', 'status', 'licenseKey', 'licensePlan', 'licenseStatus', 'licenseStartedAtMillis', 'licenseExpiresAtMillis', 'licenseNotes', 'updatedAt'])) ||
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'adminUid', 'name', 'email', 'businessName', 'mobile', 'status',
+                            'licenseKey', 'licensePlan', 'licenseStatus', 'licenseStartedAtMillis',
+                            'licenseExpiresAtMillis', 'licenseDurationDays', 'licenseClockSource',
+                            'licenseSyncedAt', 'licenseNotes', 'updatedAt'
+                          ]) &&
+                          (
+                            !incoming().diff(existing()).affectedKeys().hasAny([
+                              'licenseStartedAtMillis', 'licenseExpiresAtMillis', 'licensePlan', 'licenseDurationDays'
+                            ]) ||
+                            isLicenseRenewalAnchoredToServerClock(existing(), incoming())
+                          )) ||
                          // Tier 2: Verified active & licensed invited Admin claiming their own UID on sign-in
                          (hasVerifiedEmail() &&
                           isAdminDocActiveAndLicensed(existing()) &&
@@ -338,6 +400,20 @@ service cloud.firestore {
                        exists(/databases/$(database)/documents/admins/$(incoming().adminDocId)) &&
                        isAdminDocActiveAndLicensed(get(/databases/$(database)/documents/admins/$(incoming().adminDocId)).data) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['adminDocId', 'email', 'updatedAt']);
+    }
+
+    // 3b. Authoritative Firebase Cloud Clock Sync (Owner-only server timestamp probe)
+    match /clock_sync/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+                               isValidId(uid) &&
+                               request.auth.uid == uid &&
+                               incoming().keys().hasAll(['uid', 'serverTime']) &&
+                               incoming().keys().hasOnly(['uid', 'serverTime']) &&
+                               incoming().uid == uid &&
+                               isValidServerTimestamp(incoming().serverTime);
+      allow delete: if false;
     }
 
     // 4. Workspaces

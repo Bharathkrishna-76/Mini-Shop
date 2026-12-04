@@ -199,27 +199,46 @@ class BillPulseRepository(
     }
 
     /**
-     * When Super Admin runs an APK built by GitHub Actions (which embeds DEFAULT_GITHUB_REPO),
-     * automatically registers that repository in Firestore app_config/system if not set yet so
-     * every Admin and Worker device—even older APKs—starts receiving GitHub release updates.
+     * Keeps automatic GitHub Release updates healthy for all devices:
+     * 1. When Super Admin runs a GitHub-built APK (which embeds DEFAULT_GITHUB_REPO), registers that
+     *    repo in Firestore app_config/system so every device checks GitHub Releases automatically.
+     * 2. Clears any stale manual release entry that has no valid HTTPS download URL (such as an old
+     *    manual "1.2 (Build 1)" entry) so users never see a broken update popup with no Download button.
      */
-    suspend fun syncDefaultGitHubRepoIfUnset(repoSlug: String) {
-        val cleanRepo = com.example.update.AppUpdateChecker.normalizeGitHubRepoSlug(repoSlug).take(120)
-        if (cleanRepo.isBlank()) return
+    suspend fun syncAutomaticUpdateConfig(repoSlug: String) {
         val email = auth.currentUser?.email?.trim()?.lowercase() ?: return
         if (email != SUPER_ADMIN_EMAIL) return
         val uid = auth.currentUser?.uid ?: return
+        val cleanRepo = com.example.update.AppUpdateChecker.normalizeGitHubRepoSlug(repoSlug).take(120)
         val path = "app_config/system"
         try {
             val docRef = db.document(path)
             val snap = docRef.get().await()
             val existingRepo = snap.getString("githubRepo")?.trim().orEmpty()
-            if (existingRepo.isNotBlank()) return
+            val existingVersionName = snap.getString("latestVersionName")?.trim().orEmpty()
+            val existingVersionCode = snap.getLong("latestVersionCode")?.toInt() ?: 0
+            val existingReleaseUrl = snap.getString("releaseUrl")?.trim().orEmpty()
+
+            val needsRepoSync = cleanRepo.isNotBlank() && existingRepo != cleanRepo
+            val hasStaleManualRelease = (existingVersionName.isNotBlank() || existingVersionCode > 0) &&
+                !com.example.update.AppUpdateChecker.isValidHttpsUrl(existingReleaseUrl)
+
+            if (!needsRepoSync && !hasStaleManualRelease) return
+
             val payload = mutableMapOf<String, Any>(
-                "githubRepo" to cleanRepo,
                 "updatedBy" to uid,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (needsRepoSync) {
+                payload["githubRepo"] = cleanRepo
+            }
+            if (hasStaleManualRelease) {
+                payload["latestVersionCode"] = 0
+                payload["latestVersionName"] = ""
+                payload["minimumVersionCode"] = 0
+                payload["releaseNotes"] = ""
+                payload["releaseUrl"] = ""
+            }
             if (!snap.exists()) {
                 payload["maintenanceMode"] = false
                 payload["maintenanceMessage"] = "System is currently undergoing scheduled maintenance. Please check back shortly."
@@ -271,14 +290,64 @@ class BillPulseRepository(
         )
     }
 
-    suspend fun findAdminForCurrentUser(): AdminAccount? {
+    /**
+     * Synchronizes [FirebaseServerClock] against Firebase Firestore's authoritative server UTC clock.
+     *
+     * Writes `FieldValue.serverTimestamp()` to the signed-in user's private `clock_sync/{uid}` doc
+     * and reads it back strictly from [Source.SERVER] so local device clock tampering or offline
+     * cache cannot forge timestamps.
+     */
+    suspend fun syncFirebaseServerTimeMillis(): Result<Long> {
+        val uid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Authentication required to sync Firebase Cloud Clock."))
+        val path = "clock_sync/$uid"
+        return try {
+            val docRef = db.document(path)
+            val payload = mapOf(
+                "uid" to uid,
+                "serverTime" to FieldValue.serverTimestamp()
+            )
+            try {
+                docRef.set(payload).await()
+            } catch (e: Exception) {
+                val root = extractRootFirestoreError(e)
+                if (root is FirebaseFirestoreException && root.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    auth.currentUser?.getIdToken(true)?.await()
+                    docRef.set(payload).await()
+                } else {
+                    throw e
+                }
+            }
+            val serverSnap = docRef.get(Source.SERVER).await()
+            val serverTimestamp = serverSnap.getTimestamp("serverTime")
+                ?: return Result.failure(IllegalStateException("Firebase Cloud Clock timestamp missing from server response."))
+            val serverMillis = serverTimestamp.toDate().time
+            require(serverMillis > 0L) { "Invalid Firebase Cloud Clock timestamp." }
+            FirebaseServerClock.syncFromServerTimestamp(serverMillis)
+            Result.success(serverMillis)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val root = extractRootFirestoreError(e)
+            handleFirestoreError(root, OperationType.WRITE, path)
+            Result.failure(
+                IllegalStateException(
+                    "Unable to sync with Firebase Cloud Clock. Check your internet connection and retry.",
+                    root
+                )
+            )
+        }
+    }
+
+    suspend fun findAdminForCurrentUser(fromServerOnly: Boolean = true): AdminAccount? {
         val uid = auth.currentUser?.uid ?: return null
         val email = auth.currentUser?.email?.trim()?.lowercase(Locale.US).orEmpty()
+        val source = if (fromServerOnly) Source.SERVER else Source.DEFAULT
         return try {
             val byUid = db.collection("admins")
                 .whereEqualTo("adminUid", uid)
                 .limit(1)
-                .get()
+                .get(source)
                 .await()
                 .toObjects(AdminAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 .firstOrNull()
@@ -288,7 +357,7 @@ class BillPulseRepository(
                 return db.collection("admins")
                     .whereEqualTo("email", email)
                     .limit(1)
-                    .get()
+                    .get(source)
                     .await()
                     .toObjects(AdminAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     .firstOrNull()
@@ -391,9 +460,16 @@ class BillPulseRepository(
             }
             require(duplicateCheck.isEmpty) { "An Admin with Gmail '$cleanEmail' already exists." }
 
-            val now = System.currentTimeMillis()
-            val durationDays = licensePlan.durationDays.coerceAtLeast(1)
-            val expiresAt = now + durationDays * MILLIS_PER_DAY
+            val serverNow = syncFirebaseServerTimeMillis().getOrElse { err ->
+                return Result.failure(
+                    IllegalStateException(
+                        "Unable to sync with Firebase Cloud Clock before issuing license. Please verify your internet connection.",
+                        err
+                    )
+                )
+            }
+            val durationDays = licensePlan.durationDays.coerceIn(1, 3650)
+            val expiresAt = serverNow + durationDays * MILLIS_PER_DAY
             val licenseKey = generateLicenseKey()
 
             val docRef = db.collection(path).document()
@@ -409,8 +485,11 @@ class BillPulseRepository(
                 "licenseKey" to licenseKey,
                 "licensePlan" to licensePlan.name,
                 "licenseStatus" to LicenseStatus.ACTIVE.name,
-                "licenseStartedAtMillis" to now,
+                "licenseStartedAtMillis" to serverNow,
                 "licenseExpiresAtMillis" to expiresAt,
+                "licenseDurationDays" to durationDays,
+                "licenseClockSource" to AdminAccount.FIREBASE_SERVER_CLOCK_SOURCE,
+                "licenseSyncedAt" to FieldValue.serverTimestamp(),
                 "licenseNotes" to licenseNotes.trim().take(200),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -435,7 +514,7 @@ class BillPulseRepository(
                     action = "ADMIN_CREATED",
                     targetType = "ADMIN",
                     targetId = docRef.id,
-                    details = "Authorized Admin $cleanName ($cleanEmail) with $licenseKey (${licensePlan.label})"
+                    details = "Authorized Admin $cleanName ($cleanEmail) with $licenseKey (${licensePlan.label}, Firebase Cloud Clock synced)"
                 )
             } catch (_: Exception) {
                 // Ignored: Admin record is already created
@@ -491,7 +570,14 @@ class BillPulseRepository(
                 require(duplicateCheck.isEmpty) { "Another Admin already uses Gmail '$cleanEmail'." }
             }
 
-            val now = System.currentTimeMillis()
+            val needsLicenseBackfill = admin.licenseStartedAtMillis <= 0L || admin.licenseExpiresAtMillis <= 0L
+            val serverNow = if (needsLicenseBackfill) {
+                syncFirebaseServerTimeMillis().getOrElse { err ->
+                    return Result.failure(
+                        IllegalStateException("Unable to sync with Firebase Cloud Clock before updating license.", err)
+                    )
+                }
+            } else 0L
             val updates = mutableMapOf<String, Any>(
                 "name" to cleanName,
                 "email" to cleanEmail,
@@ -499,7 +585,7 @@ class BillPulseRepository(
                 "mobile" to cleanMobile,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            // Backfill license fields for legacy admin records so Firestore validation always succeeds
+            // Backfill license fields for legacy admin records using Firebase server clock
             if (admin.licenseKey.isBlank()) {
                 updates["licenseKey"] = generateLicenseKey()
             }
@@ -509,11 +595,17 @@ class BillPulseRepository(
             if (admin.licenseStatus.isBlank()) {
                 updates["licenseStatus"] = LicenseStatus.ACTIVE.name
             }
-            if (admin.licenseStartedAtMillis <= 0L) {
-                updates["licenseStartedAtMillis"] = now
-            }
-            if (admin.licenseExpiresAtMillis <= 0L) {
-                updates["licenseExpiresAtMillis"] = now + LicensePlan.YEARLY_365.durationDays * MILLIS_PER_DAY
+            if (needsLicenseBackfill) {
+                val defaultDays = LicensePlan.YEARLY_365.durationDays
+                if (admin.licenseStartedAtMillis <= 0L) {
+                    updates["licenseStartedAtMillis"] = serverNow
+                }
+                if (admin.licenseExpiresAtMillis <= 0L) {
+                    updates["licenseExpiresAtMillis"] = serverNow + defaultDays * MILLIS_PER_DAY
+                }
+                updates["licenseDurationDays"] = defaultDays
+                updates["licenseClockSource"] = AdminAccount.FIREBASE_SERVER_CLOCK_SOURCE
+                updates["licenseSyncedAt"] = FieldValue.serverTimestamp()
             }
             if (emailChanged) {
                 updates["adminUid"] = ""
@@ -543,7 +635,14 @@ class BillPulseRepository(
             val uid = requireUserId()
             requireSuperAdmin()
             val newStatus = if (admin.statusEnum() == AdminStatus.ACTIVE) AdminStatus.INACTIVE else AdminStatus.ACTIVE
-            val now = System.currentTimeMillis()
+            val needsLicenseBackfill = admin.licenseStartedAtMillis <= 0L || admin.licenseExpiresAtMillis <= 0L
+            val serverNow = if (needsLicenseBackfill) {
+                syncFirebaseServerTimeMillis().getOrElse { err ->
+                    return Result.failure(
+                        IllegalStateException("Unable to sync with Firebase Cloud Clock.", err)
+                    )
+                }
+            } else 0L
             val updates = mutableMapOf<String, Any>(
                 "status" to newStatus.name,
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -551,9 +650,15 @@ class BillPulseRepository(
             if (admin.licenseKey.isBlank()) updates["licenseKey"] = generateLicenseKey()
             if (admin.licensePlan.isBlank()) updates["licensePlan"] = LicensePlan.YEARLY_365.name
             if (admin.licenseStatus.isBlank()) updates["licenseStatus"] = LicenseStatus.ACTIVE.name
-            if (admin.licenseStartedAtMillis <= 0L) updates["licenseStartedAtMillis"] = now
-            if (admin.licenseExpiresAtMillis <= 0L) {
-                updates["licenseExpiresAtMillis"] = now + LicensePlan.YEARLY_365.durationDays * MILLIS_PER_DAY
+            if (needsLicenseBackfill) {
+                val defaultDays = LicensePlan.YEARLY_365.durationDays
+                if (admin.licenseStartedAtMillis <= 0L) updates["licenseStartedAtMillis"] = serverNow
+                if (admin.licenseExpiresAtMillis <= 0L) {
+                    updates["licenseExpiresAtMillis"] = serverNow + defaultDays * MILLIS_PER_DAY
+                }
+                updates["licenseDurationDays"] = defaultDays
+                updates["licenseClockSource"] = AdminAccount.FIREBASE_SERVER_CLOCK_SOURCE
+                updates["licenseSyncedAt"] = FieldValue.serverTimestamp()
             }
             db.document(path).update(updates).await()
             logAuditEvent(
@@ -579,15 +684,28 @@ class BillPulseRepository(
         return try {
             val uid = requireUserId()
             requireSuperAdmin()
-            val now = System.currentTimeMillis()
-            val plan = admin.licensePlanEnum()
-            val updatedExpiry = if (admin.licenseExpiresAtMillis <= now) {
-                now + plan.durationDays.coerceAtLeast(1) * MILLIS_PER_DAY
-            } else {
-                admin.licenseExpiresAtMillis
+            val serverNow = syncFirebaseServerTimeMillis().getOrElse { err ->
+                return Result.failure(
+                    IllegalStateException("Unable to sync with Firebase Cloud Clock before activating license.", err)
+                )
             }
-            val started = if (admin.licenseStartedAtMillis <= 0L) now else admin.licenseStartedAtMillis
-            val key = admin.licenseKey.ifBlank { generateLicenseKey() }
+            val latestSnap = db.document(path).get(Source.SERVER).await()
+            val latest = latestSnap.toObject(AdminAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: admin
+            val plan = latest.licensePlanEnum()
+            val durationDays = plan.durationDays.coerceIn(1, 3650)
+            val isExpiredOrMissing = latest.licenseExpiresAtMillis <= serverNow
+            val updatedExpiry = if (isExpiredOrMissing) {
+                serverNow + durationDays * MILLIS_PER_DAY
+            } else {
+                latest.licenseExpiresAtMillis
+            }
+            val started = if (latest.licenseStartedAtMillis <= 0L || isExpiredOrMissing) {
+                serverNow
+            } else {
+                latest.licenseStartedAtMillis
+            }
+            val key = latest.licenseKey.ifBlank { generateLicenseKey() }
 
             db.document(path).update(
                 mapOf(
@@ -597,6 +715,9 @@ class BillPulseRepository(
                     "licenseStatus" to LicenseStatus.ACTIVE.name,
                     "licenseStartedAtMillis" to started,
                     "licenseExpiresAtMillis" to updatedExpiry,
+                    "licenseDurationDays" to durationDays,
+                    "licenseClockSource" to AdminAccount.FIREBASE_SERVER_CLOCK_SOURCE,
+                    "licenseSyncedAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -607,7 +728,7 @@ class BillPulseRepository(
                 action = "LICENSE_ACTIVATED",
                 targetType = "LICENSE",
                 targetId = admin.id,
-                details = "Activated license $key for ${admin.name} (${admin.email})"
+                details = "Activated license $key for ${admin.name} (${admin.email}, Firebase Cloud Clock synced)"
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -658,11 +779,23 @@ class BillPulseRepository(
             val uid = requireUserId()
             requireSuperAdmin()
             val days = (customDays ?: plan.durationDays).coerceIn(1, 3650)
-            val now = System.currentTimeMillis()
-            val baseMillis = maxOf(now, admin.licenseExpiresAtMillis)
-            val newExpiry = baseMillis + days * MILLIS_PER_DAY
-            val started = if (admin.licenseStartedAtMillis <= 0L) now else admin.licenseStartedAtMillis
-            val key = admin.licenseKey.ifBlank { generateLicenseKey() }
+            val serverNow = syncFirebaseServerTimeMillis().getOrElse { err ->
+                return Result.failure(
+                    IllegalStateException("Unable to sync with Firebase Cloud Clock before renewing license.", err)
+                )
+            }
+            val latestSnap = db.document(path).get(Source.SERVER).await()
+            val latest = latestSnap.toObject(AdminAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: admin
+            val baseMillis = maxOf(serverNow, latest.licenseExpiresAtMillis)
+            val maxAllowedExpiry = serverNow + 3660L * MILLIS_PER_DAY
+            val newExpiry = (baseMillis + days * MILLIS_PER_DAY).coerceAtMost(maxAllowedExpiry)
+            val started = if (latest.licenseStartedAtMillis <= 0L || latest.licenseExpiresAtMillis <= serverNow) {
+                serverNow
+            } else {
+                latest.licenseStartedAtMillis
+            }
+            val key = latest.licenseKey.ifBlank { generateLicenseKey() }
 
             val updates = mutableMapOf<String, Any>(
                 "status" to AdminStatus.ACTIVE.name,
@@ -671,6 +804,9 @@ class BillPulseRepository(
                 "licenseStatus" to LicenseStatus.ACTIVE.name,
                 "licenseStartedAtMillis" to started,
                 "licenseExpiresAtMillis" to newExpiry,
+                "licenseDurationDays" to days,
+                "licenseClockSource" to AdminAccount.FIREBASE_SERVER_CLOCK_SOURCE,
+                "licenseSyncedAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (notes.isNotBlank()) {
@@ -684,7 +820,7 @@ class BillPulseRepository(
                 action = "LICENSE_RENEWED",
                 targetType = "LICENSE",
                 targetId = admin.id,
-                details = "Renewed license $key for ${admin.name} by $days days (${plan.label})"
+                details = "Renewed license $key for ${admin.name} by $days days (${plan.label}, Firebase Cloud Clock synced)"
             )
             Result.success(Unit)
         } catch (e: CancellationException) {

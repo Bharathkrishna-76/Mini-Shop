@@ -140,13 +140,20 @@ fun LoginScreen(
         checkLoginGitHubUpdate(forceNotify = false)
     }
 
+    var autoStartLoginInstall by remember { mutableStateOf(false) }
+
     if (showLoginUpdateDialog && loginUpdateReport != null) {
         AppUpdateDetailsDialog(
             report = loginUpdateReport!!,
             isChecking = checkingLoginUpdate,
             onCheckNow = { checkLoginGitHubUpdate(forceNotify = true) },
-            onDismiss = { showLoginUpdateDialog = false },
-            isMandatory = loginUpdateReport!!.severity == AppUpdateSeverity.REQUIRED_UPDATE
+            onDismiss = {
+                autoStartLoginInstall = false
+                showLoginUpdateDialog = false
+            },
+            isMandatory = loginUpdateReport!!.severity == AppUpdateSeverity.REQUIRED_UPDATE,
+            autoStartInstall = autoStartLoginInstall,
+            onAutoStartConsumed = { autoStartLoginInstall = false }
         )
     }
     var pendingSignInAfterTerms by remember { mutableStateOf(false) }
@@ -386,7 +393,14 @@ fun LoginScreen(
                         Spacer(Modifier.height(14.dp))
                         AppUpdateNotificationBanner(
                             report = report,
-                            onOpenDetails = { showLoginUpdateDialog = true }
+                            onOpenDetails = {
+                                autoStartLoginInstall = false
+                                showLoginUpdateDialog = true
+                            },
+                            onUpdateNow = {
+                                autoStartLoginInstall = true
+                                showLoginUpdateDialog = true
+                            }
                         )
                     }
                 }

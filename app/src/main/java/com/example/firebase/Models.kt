@@ -123,6 +123,9 @@ data class AdminAccount(
     val licenseStatus: String = LicenseStatus.ACTIVE.name,
     val licenseStartedAtMillis: Long = 0L,
     val licenseExpiresAtMillis: Long = 0L,
+    val licenseDurationDays: Int = 0,
+    val licenseClockSource: String = "",
+    @ServerTimestamp val licenseSyncedAt: Timestamp? = null,
     val licenseNotes: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -130,24 +133,33 @@ data class AdminAccount(
     fun statusEnum(): AdminStatus = AdminStatus.fromRaw(status)
     fun licensePlanEnum(): LicensePlan = LicensePlan.fromRaw(licensePlan)
     fun licenseStatusEnum(): LicenseStatus = LicenseStatus.fromRaw(licenseStatus)
+    fun isCloudClockVerified(): Boolean =
+        licenseClockSource == FIREBASE_SERVER_CLOCK_SOURCE || licenseSyncedAt != null
 
-    fun effectiveLicenseStatus(nowMillis: Long = System.currentTimeMillis()): LicenseStatus {
+    fun effectiveLicenseStatus(nowMillis: Long = FirebaseServerClock.nowMillis()): LicenseStatus {
         val stored = licenseStatusEnum()
         if (stored == LicenseStatus.DEACTIVATED) return LicenseStatus.DEACTIVATED
         if (stored == LicenseStatus.EXPIRED) return LicenseStatus.EXPIRED
         if (licenseExpiresAtMillis <= 0L || nowMillis >= licenseExpiresAtMillis) return LicenseStatus.EXPIRED
+        if (licenseStartedAtMillis > 0L && nowMillis + FirebaseServerClock.CLOCK_SKEW_TOLERANCE_MILLIS < licenseStartedAtMillis) {
+            return LicenseStatus.EXPIRED
+        }
         return LicenseStatus.ACTIVE
     }
 
-    fun daysRemaining(nowMillis: Long = System.currentTimeMillis()): Int {
+    fun daysRemaining(nowMillis: Long = FirebaseServerClock.nowMillis()): Int {
         if (licenseExpiresAtMillis <= 0L) return 0
         val diff = licenseExpiresAtMillis - nowMillis
         if (diff <= 0L) return 0
         return kotlin.math.ceil(diff / 86_400_000.0).toInt().coerceAtLeast(1)
     }
 
-    fun isAccessAllowed(nowMillis: Long = System.currentTimeMillis()): Boolean =
+    fun isAccessAllowed(nowMillis: Long = FirebaseServerClock.nowMillis()): Boolean =
         statusEnum() == AdminStatus.ACTIVE && effectiveLicenseStatus(nowMillis) == LicenseStatus.ACTIVE
+
+    companion object {
+        const val FIREBASE_SERVER_CLOCK_SOURCE = "FIREBASE_SERVER"
+    }
 }
 
 @Keep

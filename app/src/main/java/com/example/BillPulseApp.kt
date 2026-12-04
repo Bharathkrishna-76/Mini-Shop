@@ -405,17 +405,30 @@ private fun AdminShell(
     LaunchedEffect(liveAdminAccount) {
         val acct = liveAdminAccount
         if (acct != null) {
-            if (!acct.isAccessAllowed()) {
+            if (!com.example.firebase.FirebaseServerClock.isSynced) {
+                repository.syncFirebaseServerTimeMillis()
+            }
+            if (!acct.isAccessAllowed(com.example.firebase.FirebaseServerClock.nowMillis())) {
                 onAdminDeactivated()
             } else if (acct.licenseExpiresAtMillis > 0L) {
+                var lastResyncElapsed = System.nanoTime() / 1_000_000L
                 while (true) {
-                    val remaining = acct.licenseExpiresAtMillis - System.currentTimeMillis()
+                    val nowServerMillis = com.example.firebase.FirebaseServerClock.nowMillis()
+                    val remaining = acct.licenseExpiresAtMillis - nowServerMillis
                     if (remaining <= 0L) {
                         onAdminDeactivated()
                         break
                     }
-                    kotlinx.coroutines.delay(remaining.coerceAtMost(60_000L) + 250L)
-                    if (!acct.isAccessAllowed()) {
+                    kotlinx.coroutines.delay(remaining.coerceAtMost(30_000L) + 250L)
+                    val elapsedNow = System.nanoTime() / 1_000_000L
+                    val wallClockTampered = com.example.firebase.FirebaseServerClock.detectLiveWallClockTampering()
+                    if (wallClockTampered ||
+                        elapsedNow - lastResyncElapsed >= com.example.firebase.FirebaseServerClock.PERIODIC_RESYNC_INTERVAL_MILLIS
+                    ) {
+                        repository.syncFirebaseServerTimeMillis()
+                        lastResyncElapsed = elapsedNow
+                    }
+                    if (!acct.isAccessAllowed(com.example.firebase.FirebaseServerClock.nowMillis())) {
                         onAdminDeactivated()
                         break
                     }
@@ -466,7 +479,9 @@ private fun AdminShell(
             isChecking = updateController.isChecking,
             onCheckNow = updateController::checkNow,
             onDismiss = updateController::dismissDetails,
-            isMandatory = updateController.report.severity == AppUpdateSeverity.REQUIRED_UPDATE
+            isMandatory = updateController.report.severity == AppUpdateSeverity.REQUIRED_UPDATE,
+            autoStartInstall = updateController.autoStartInstallInDialog,
+            onAutoStartConsumed = updateController::consumeAutoStartInstall
         )
     }
 
@@ -644,6 +659,7 @@ private fun AdminShell(
                         AppUpdateNotificationBanner(
                             report = rep,
                             onOpenDetails = updateController::openDetails,
+                            onUpdateNow = updateController::openAndStartLiveUpdate,
                             modifier = Modifier
                                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -757,7 +773,8 @@ private fun AdminShell(
                     }
                     composable<AdminDest.Profile> {
                         val licLabel = liveAdminAccount?.let {
-                            " • ${it.effectiveLicenseStatus().label} (${it.daysRemaining()}d)"
+                            val clockBadge = if (it.isCloudClockVerified()) " • Cloud Clock" else ""
+                            " • ${it.effectiveLicenseStatus().label} (${it.daysRemaining()}d$clockBadge)"
                         }.orEmpty()
                         ProfileScreen(
                             displayName = user.displayName ?: workspace.ownerName,
@@ -842,7 +859,9 @@ private fun WorkerShell(
             isChecking = updateController.isChecking,
             onCheckNow = updateController::checkNow,
             onDismiss = updateController::dismissDetails,
-            isMandatory = updateController.report.severity == AppUpdateSeverity.REQUIRED_UPDATE
+            isMandatory = updateController.report.severity == AppUpdateSeverity.REQUIRED_UPDATE,
+            autoStartInstall = updateController.autoStartInstallInDialog,
+            onAutoStartConsumed = updateController::consumeAutoStartInstall
         )
     }
 
@@ -1018,6 +1037,7 @@ private fun WorkerShell(
                         AppUpdateNotificationBanner(
                             report = rep,
                             onOpenDetails = updateController::openDetails,
+                            onUpdateNow = updateController::openAndStartLiveUpdate,
                             modifier = Modifier
                                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                                 .padding(horizontal = 12.dp, vertical = 6.dp)

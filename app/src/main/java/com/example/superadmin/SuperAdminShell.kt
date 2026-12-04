@@ -145,7 +145,9 @@ fun SuperAdminShell(
             isChecking = updateController.isChecking,
             onCheckNow = updateController::checkNow,
             onDismiss = updateController::dismissDetails,
-            isMandatory = updateController.report.severity == AppUpdateSeverity.REQUIRED_UPDATE
+            isMandatory = updateController.report.severity == AppUpdateSeverity.REQUIRED_UPDATE,
+            autoStartInstall = updateController.autoStartInstallInDialog,
+            onAutoStartConsumed = updateController::consumeAutoStartInstall
         )
     }
 
@@ -323,6 +325,7 @@ fun SuperAdminShell(
                         AppUpdateNotificationBanner(
                             report = rep,
                             onOpenDetails = updateController::openDetails,
+                            onUpdateNow = updateController::openAndStartLiveUpdate,
                             modifier = Modifier
                                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -453,7 +456,6 @@ fun SuperAdminShell(
                             updateReport = updateController.report,
                             isCheckingUpdate = updateController.isChecking,
                             onCheckUpdate = updateController::checkNow,
-                            onPublishReleaseInfo = superVm::publishAppRelease,
                             onResetWorkspaceData = superVm::resetWorkspaceData
                         )
                     }
@@ -482,7 +484,6 @@ fun SuperAdminShell(
                             isCheckingUpdate = updateController.isChecking,
                             onCheckUpdate = updateController::checkNow,
                             isSuperAdmin = true,
-                            onPublishReleaseInfo = superVm::publishAppRelease,
                             onResetWorkspaceData = superVm::resetWorkspaceData,
                             showInviteShareApk = true,
                             inviteBusinessName = workspace.businessName,
