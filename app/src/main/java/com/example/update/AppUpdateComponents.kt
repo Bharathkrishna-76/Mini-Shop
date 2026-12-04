@@ -1273,29 +1273,26 @@ fun rememberAppUpdateController(
         )
     }
 
-    // Create update notification channel eagerly, auto-sync build repo & clean stale manual release for Super Admin, & run startup check
+    // Create update notification channel eagerly, auto-sync build repo & clean stale manual release for Super Admin, & run silent background check so Settings is always up to date
     LaunchedEffect(Unit) {
         AppUpdateNotificationHelper.ensureChannel(context)
         repository.syncAutomaticUpdateConfig(AppUpdateChecker.defaultGitHubRepo())
-        if (autoPromptOnStartup) {
-            runCheck(showModalAfter = false, allowStartupPrompt = true, restartIfRunning = true)
-        }
+        runCheck(showModalAfter = false, allowStartupPrompt = autoPromptOnStartup, restartIfRunning = true)
     }
 
-    // Periodic foreground check (every 10 minutes) so open sessions pick up newly published GitHub Releases
-    LaunchedEffect(autoPromptOnStartup) {
-        if (!autoPromptOnStartup) return@LaunchedEffect
+    // Periodic foreground check (every 10 minutes) so Settings stays fresh with newly published GitHub Releases
+    LaunchedEffect(Unit) {
         while (true) {
             delay(10 * 60 * 1000L)
-            runCheck(showModalAfter = false, allowStartupPrompt = true, restartIfRunning = false)
+            runCheck(showModalAfter = false, allowStartupPrompt = autoPromptOnStartup, restartIfRunning = false)
         }
     }
 
-    // Re-check for new APK releases whenever app returns to foreground
+    // Silently re-check for new APK releases whenever app returns to foreground
     DisposableEffect(lifecycleOwner, autoPromptOnStartup) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && autoPromptOnStartup) {
-                runCheck(showModalAfter = false, allowStartupPrompt = true, restartIfRunning = false)
+            if (event == Lifecycle.Event.ON_RESUME) {
+                runCheck(showModalAfter = false, allowStartupPrompt = autoPromptOnStartup, restartIfRunning = false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1311,7 +1308,9 @@ fun rememberAppUpdateController(
             errorMessage = latestCheckError
         )
         controller.report = evaluated
-        maybeNotifyAndPrompt(evaluated)
+        if (autoPromptOnStartup) {
+            maybeNotifyAndPrompt(evaluated)
+        }
     }
 
     // Re-query GitHub immediately whenever repoSlug or releaseUrl becomes available/changes from Firestore

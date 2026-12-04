@@ -134,7 +134,7 @@ fun SuperAdminShell(
     val updateController = rememberAppUpdateController(
         repository = repository,
         appConfig = appConfig,
-        autoPromptOnStartup = true
+        autoPromptOnStartup = false
     )
 
     var showInviteShareApk by remember { mutableStateOf(false) }
@@ -318,19 +318,6 @@ fun SuperAdminShell(
                         .fillMaxHeight()
                         .windowInsetsPadding(navHostBottomInsets)
                 ) {
-                    val rep = updateController.report
-                    if (rep.severity == AppUpdateSeverity.UPDATE_AVAILABLE ||
-                        rep.severity == AppUpdateSeverity.REQUIRED_UPDATE
-                    ) {
-                        AppUpdateNotificationBanner(
-                            report = rep,
-                            onOpenDetails = updateController::openDetails,
-                            onUpdateNow = updateController::openAndStartLiveUpdate,
-                            modifier = Modifier
-                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
                     NavHost(
                         navController = navController,
                         startDestination = SuperAdminDest.Dashboard,

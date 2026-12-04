@@ -498,15 +498,6 @@ fun WorkerDashboardScreen(
                         }
                     }
                 }
-                item {
-                    AppUpdateStatusBannerCard(
-                        report = effectiveUpdateReport,
-                        isChecking = isCheckingUpdate,
-                        onCheckNow = onCheckUpdate,
-                        onOpenDetails = onOpenUpdateDetails
-                    )
-                }
-
                 item { Spacer(Modifier.height(8.dp)) }
             }
         }

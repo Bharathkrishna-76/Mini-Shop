@@ -317,14 +317,6 @@ fun AdminControlScreen(
                     }
                 }
 
-                item {
-                    AppUpdateSettingsSection(
-                        report = effectiveReport,
-                        isChecking = isCheckingUpdate,
-                        onCheckNow = { onCheckUpdate?.invoke() }
-                    )
-                }
-
                 if (onResetWorkspaceData != null) {
                     item {
                         AdminDataResetCard(

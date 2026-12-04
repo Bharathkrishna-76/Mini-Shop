@@ -63,6 +63,7 @@ import com.example.worker.FirstLoginPhotoScreen
 import com.example.worker.WorkerDashboardScreen
 import com.example.worker.WorkerManagementScreen
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -777,11 +778,12 @@ class BillPulseRobolectricModuleTests {
         composeTestRule.waitForIdle()
         assertTrue(backupTriggered)
 
-        composeTestRule.onNodeWithTag("admin_control_list").performScrollToIndex(3)
+        composeTestRule.onNodeWithTag("settings_app_update_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("admin_control_list").performScrollToIndex(2)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("audit_search_input").performScrollTo().performTextInput("CREATE_SHOP")
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("admin_control_list").performScrollToIndex(4)
+        composeTestRule.onNodeWithTag("admin_control_list").performScrollToIndex(3)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Created shop Central Mall").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("Created bill BP-20260410-1001").assertDoesNotExist()
@@ -1033,7 +1035,7 @@ class BillPulseRobolectricModuleTests {
     }
 
     @Test
-    fun `module 14 dashboards show update status card for super admin, admin, and worker and open details`() {
+    fun `module 14 worker dashboard keeps home clean without update card`() {
         val sampleConfig = AppConfig(
             latestVersionCode = 9999,
             latestVersionName = "9.9.9",
@@ -1067,27 +1069,20 @@ class BillPulseRobolectricModuleTests {
         }
 
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("worker_dashboard_list").performScrollToIndex(2)
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("dashboard_app_update_card").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("dashboard_check_update_button").performScrollTo().performClick()
-        composeTestRule.onNodeWithTag("dashboard_app_update_card").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-
-        assertTrue(checkTriggered)
-        assertTrue(detailsOpened)
+        composeTestRule.onNodeWithTag("dashboard_app_update_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("dashboard_check_update_button").assertDoesNotExist()
+        assertFalse(checkTriggered)
+        assertFalse(detailsOpened)
     }
 
     @Test
-    fun `module 14 super admin and admin dashboards render app update status card`() {
+    fun `module 14 super admin and admin dashboards keep home clean without update cards`() {
         val report = AppUpdateChecker.evaluateAppUpdateStatus(
             installedVersionCode = 1,
             installedVersionName = "1.0.0",
             appConfig = AppConfig(latestVersionCode = 3, latestVersionName = "1.0.3")
         )
         var roleSelector by mutableStateOf(0)
-        var superAdminChecks = 0
-        var adminChecks = 0
 
         composeTestRule.setContent {
             BillPulseTheme {
@@ -1107,8 +1102,7 @@ class BillPulseRobolectricModuleTests {
                         onNavigateAnalytics = {},
                         onNavigateReports = {},
                         onNavigateControl = {},
-                        updateReport = report,
-                        onCheckUpdate = { superAdminChecks++ }
+                        updateReport = report
                     )
                 } else {
                     AdminDashboardScreen(
@@ -1122,27 +1116,20 @@ class BillPulseRobolectricModuleTests {
                         onNavigateAnalytics = {},
                         onNavigateReports = {},
                         onNavigateAdminControl = {},
-                        updateReport = report,
-                        onCheckUpdate = { adminChecks++ }
+                        updateReport = report
                     )
                 }
             }
         }
 
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("super_admin_dashboard_list").performScrollToIndex(3)
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("dashboard_check_update_button").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        assertEquals(1, superAdminChecks)
+        composeTestRule.onNodeWithTag("dashboard_app_update_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("dashboard_check_update_button").assertDoesNotExist()
 
         roleSelector = 1
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("admin_dashboard_list").performScrollToIndex(3)
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("dashboard_check_update_button").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        assertEquals(1, adminChecks)
+        composeTestRule.onNodeWithTag("dashboard_app_update_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("dashboard_check_update_button").assertDoesNotExist()
     }
 
     @Test

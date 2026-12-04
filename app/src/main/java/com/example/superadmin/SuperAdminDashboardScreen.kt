@@ -483,15 +483,6 @@ fun SuperAdminDashboardScreen(
                     }
                 }
 
-                item {
-                    AppUpdateStatusBannerCard(
-                        report = effectiveUpdateReport,
-                        isChecking = isCheckingUpdate,
-                        onCheckNow = onCheckUpdate,
-                        onOpenDetails = onOpenUpdateDetails
-                    )
-                }
-
                 if (onOpenInviteShareApk != null) {
                     item {
                         InviteShareApkCard(

@@ -462,7 +462,7 @@ private fun AdminShell(
     val updateController = rememberAppUpdateController(
         repository = repository,
         appConfig = appConfig,
-        autoPromptOnStartup = true
+        autoPromptOnStartup = false
     )
 
     LaunchedEffect(appConfig) {
@@ -652,19 +652,6 @@ private fun AdminShell(
                         .fillMaxHeight()
                         .windowInsetsPadding(navHostBottomInsets)
                 ) {
-                    val rep = updateController.report
-                    if (rep.severity == AppUpdateSeverity.UPDATE_AVAILABLE ||
-                        rep.severity == AppUpdateSeverity.REQUIRED_UPDATE
-                    ) {
-                        AppUpdateNotificationBanner(
-                            report = rep,
-                            onOpenDetails = updateController::openDetails,
-                            onUpdateNow = updateController::openAndStartLiveUpdate,
-                            modifier = Modifier
-                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
                     NavHost(
                         navController = navController,
                         startDestination = AdminDest.Dashboard,
@@ -844,7 +831,7 @@ private fun WorkerShell(
     val updateController = rememberAppUpdateController(
         repository = repository,
         appConfig = appConfig,
-        autoPromptOnStartup = true
+        autoPromptOnStartup = false
     )
 
     LaunchedEffect(appConfig) {
@@ -1030,19 +1017,6 @@ private fun WorkerShell(
                         .fillMaxHeight()
                         .windowInsetsPadding(navHostBottomInsets)
                 ) {
-                    val rep = updateController.report
-                    if (rep.severity == AppUpdateSeverity.UPDATE_AVAILABLE ||
-                        rep.severity == AppUpdateSeverity.REQUIRED_UPDATE
-                    ) {
-                        AppUpdateNotificationBanner(
-                            report = rep,
-                            onOpenDetails = updateController::openDetails,
-                            onUpdateNow = updateController::openAndStartLiveUpdate,
-                            modifier = Modifier
-                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
                     NavHost(
                         navController = navController,
                         startDestination = WorkerDest.Dashboard,
