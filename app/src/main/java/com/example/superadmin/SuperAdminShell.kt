@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
@@ -34,9 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -53,22 +50,15 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.admin.AdminControlScreen
-import com.example.analytics.AnalyticsScreen
-import com.example.billing.BillHistoryScreen
 import com.example.firebase.BillPulseRepository
 import com.example.firebase.UiState
 import com.example.firebase.Workspace
-import com.example.product.ProductMasterScreen
 import com.example.profile.ProfileScreen
-import com.example.reports.ReportsScreen
 import com.example.settings.SettingsScreen
-import com.example.share.InviteShareApkDialog
 import com.example.shop.ShopManagementScreen
 import com.example.theme.ThemeViewModel
 import com.example.theme.UserSettingsState
 import com.example.update.AppUpdateDetailsDialog
-import com.example.update.AppUpdateNotificationBanner
 import com.example.update.AppUpdateSeverity
 import com.example.update.rememberAppUpdateController
 import com.example.worker.WorkerManagementScreen
@@ -80,11 +70,6 @@ sealed interface SuperAdminDest {
     @Serializable data object Admins : SuperAdminDest
     @Serializable data object Shops : SuperAdminDest
     @Serializable data object Workers : SuperAdminDest
-    @Serializable data object Products : SuperAdminDest
-    @Serializable data object History : SuperAdminDest
-    @Serializable data object Analytics : SuperAdminDest
-    @Serializable data object Reports : SuperAdminDest
-    @Serializable data object Control : SuperAdminDest
     @Serializable data object Profile : SuperAdminDest
     @Serializable data object Settings : SuperAdminDest
 }
@@ -119,25 +104,17 @@ fun SuperAdminShell(
     val workspacesState by superVm.workspacesState.collectAsStateWithLifecycle()
     val shopsState by superVm.shopsState.collectAsStateWithLifecycle()
     val workersState by superVm.workersState.collectAsStateWithLifecycle()
-    val catalogState by superVm.catalogState.collectAsStateWithLifecycle()
-    val salesState by superVm.salesState.collectAsStateWithLifecycle()
-    val auditLogsState by superVm.auditLogsState.collectAsStateWithLifecycle()
     val actionMessage by superVm.actionMessage.collectAsStateWithLifecycle()
 
     val admins = (adminsState as? UiState.Success)?.data.orEmpty()
     val workspaces = (workspacesState as? UiState.Success)?.data.orEmpty()
     val shops = (shopsState as? UiState.Success)?.data.orEmpty()
     val workers = (workersState as? UiState.Success)?.data.orEmpty()
-    val catalog = (catalogState as? UiState.Success)?.data.orEmpty()
-    val sales = (salesState as? UiState.Success)?.data.orEmpty()
-    val auditLogs = (auditLogsState as? UiState.Success)?.data.orEmpty()
     val updateController = rememberAppUpdateController(
         repository = repository,
         appConfig = appConfig,
         autoPromptOnStartup = false
     )
-
-    var showInviteShareApk by remember { mutableStateOf(false) }
 
     if (updateController.showDetailsDialog) {
         AppUpdateDetailsDialog(
@@ -151,15 +128,6 @@ fun SuperAdminShell(
         )
     }
 
-    if (showInviteShareApk) {
-        InviteShareApkDialog(
-            businessName = workspace.businessName,
-            downloadUrl = updateController.report.downloadUrl,
-            allowAdminInviteRole = true,
-            onDismiss = { showInviteShareApk = false }
-        )
-    }
-
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(actionMessage) {
         val msg = actionMessage
@@ -168,7 +136,7 @@ fun SuperAdminShell(
             superVm.clearMessage()
         }
     }
-    val syncError = listOf(adminsState, workspacesState, shopsState, workersState, catalogState, salesState, auditLogsState)
+    val syncError = listOf(adminsState, workspacesState, shopsState, workersState)
         .filterIsInstance<UiState.Error>()
         .firstOrNull()?.message
     LaunchedEffect(syncError) {
@@ -185,7 +153,6 @@ fun SuperAdminShell(
         listOf(
             SuperAdminTabItem(SuperAdminDest.Dashboard, "Home", Icons.Filled.Dashboard, "nav_super_home"),
             SuperAdminTabItem(SuperAdminDest.Admins, "Admins", Icons.Filled.SupervisorAccount, "nav_super_admins"),
-            SuperAdminTabItem(SuperAdminDest.Analytics, "Analytics", Icons.Filled.Analytics, "nav_super_analytics"),
             SuperAdminTabItem(SuperAdminDest.Profile, "Profile", Icons.Filled.Person, "nav_super_profile"),
             SuperAdminTabItem(SuperAdminDest.Settings, "Settings", Icons.Filled.Settings, "nav_super_settings")
         )
@@ -323,160 +290,110 @@ fun SuperAdminShell(
                         startDestination = SuperAdminDest.Dashboard,
                         modifier = Modifier.weight(1f)
                     ) {
-                    composable<SuperAdminDest.Dashboard> {
-                        SuperAdminDashboardScreen(
-                            workspace = workspace,
-                            appConfig = appConfig,
-                            admins = admins,
-                            workspaces = workspaces,
-                            shops = shops,
-                            workers = workers,
-                            sales = sales,
-                            onNavigateAdmins = { navigateTopTab(SuperAdminDest.Admins) },
-                            onNavigateShops = { navigateSubRoute(SuperAdminDest.Shops) },
-                            onNavigateWorkers = { navigateSubRoute(SuperAdminDest.Workers) },
-                            onNavigateProducts = { navigateSubRoute(SuperAdminDest.Products) },
-                            onNavigateAnalytics = { navigateTopTab(SuperAdminDest.Analytics) },
-                            onNavigateReports = { navigateSubRoute(SuperAdminDest.Reports) },
-                            onNavigateControl = { navigateSubRoute(SuperAdminDest.Control) },
-                            onNavigateHistory = { navigateSubRoute(SuperAdminDest.History) },
-                            updateReport = updateController.report,
-                            isCheckingUpdate = updateController.isChecking,
-                            onCheckUpdate = updateController::checkNow,
-                            onOpenUpdateDetails = updateController::openDetails,
-                            onOpenInviteShareApk = { showInviteShareApk = true }
-                        )
-                    }
-                    composable<SuperAdminDest.Admins> {
-                        AdminManagementScreen(
-                            admins = admins,
-                            workspaces = workspaces,
-                            shops = shops,
-                            workers = workers,
-                            sales = sales,
-                            onAddAdmin = { n, e, b, m -> superVm.addAdmin(n, e, b, m) },
-                            onUpdateAdmin = superVm::updateAdmin,
-                            onToggleStatus = superVm::toggleAdminStatus,
-                            onAddAdminWithLicense = superVm::addAdmin,
-                            onActivateLicense = superVm::activateAdminLicense,
-                            onDeactivateLicense = superVm::deactivateAdminLicense,
-                            onRenewLicense = superVm::renewAdminLicense,
-                            onDeleteAdmin = superVm::deleteAdmin
-                        )
-                    }
-                    composable<SuperAdminDest.Shops> {
-                        ShopManagementScreen(
-                            shops = shops,
-                            workers = workers,
-                            sales = sales,
-                            onAddShop = { n, a, p -> superVm.addShop(n, a, p) },
-                            onUpdateShop = superVm::updateShop,
-                            onToggleStatus = superVm::toggleShopStatus,
-                            workspaceOptions = workspaces,
-                            onAddShopToOwner = superVm::addShop,
-                            onRequestDeleteShop = superVm::requestShopDelete,
-                            onCancelDeleteRequest = superVm::cancelShopDeleteRequest,
-                            onDeleteShop = superVm::deleteShop,
-                            onBack = navigateBackToDashboard
-                        )
-                    }
-                    composable<SuperAdminDest.Workers> {
-                        val blockedEmails = remember(admins, workspaces) {
-                            (admins.map { it.email } +
-                                workspaces.map { it.ownerEmail } +
-                                listOf(BillPulseRepository.SUPER_ADMIN_EMAIL))
-                                .filter { it.isNotBlank() }
-                                .toSet()
+                        composable<SuperAdminDest.Dashboard> {
+                            SuperAdminDashboardScreen(
+                                workspace = workspace,
+                                appConfig = appConfig,
+                                admins = admins,
+                                workspaces = workspaces,
+                                shops = shops,
+                                workers = workers,
+                                onNavigateAdmins = { navigateTopTab(SuperAdminDest.Admins) },
+                                onNavigateShops = { navigateSubRoute(SuperAdminDest.Shops) },
+                                onNavigateWorkers = { navigateSubRoute(SuperAdminDest.Workers) },
+                                updateReport = updateController.report,
+                                isCheckingUpdate = updateController.isChecking,
+                                onCheckUpdate = updateController::checkNow,
+                                onOpenUpdateDetails = updateController::openDetails
+                            )
                         }
-                        WorkerManagementScreen(
-                            workers = workers,
-                            shops = shops,
-                            onAddWorker = superVm::addWorker,
-                            onUpdateWorker = superVm::updateWorker,
-                            onResetPin = superVm::resetWorkerPin,
-                            onToggleStatus = superVm::toggleWorkerStatus,
-                            blockedEmails = blockedEmails,
-                            onRequestDeleteWorker = superVm::requestWorkerDelete,
-                            onCancelDeleteRequest = superVm::cancelWorkerDeleteRequest,
-                            onDeleteWorker = superVm::deleteWorker,
-                            onBack = navigateBackToDashboard
-                        )
-                    }
-                    composable<SuperAdminDest.Products> {
-                        ProductMasterScreen(
-                            items = catalog,
-                            onAddItem = superVm::addCatalogItem,
-                            onUpdateItem = superVm::updateCatalogItem,
-                            onSetActive = superVm::setCatalogItemActive,
-                            onBack = navigateBackToDashboard
-                        )
-                    }
-                    composable<SuperAdminDest.History> {
-                        BillHistoryScreen(
-                            sales = sales,
-                            title = "Platform Billing History"
-                        )
-                    }
-                    composable<SuperAdminDest.Analytics> {
-                        AnalyticsScreen(
-                            sales = sales,
-                            shops = shops,
-                            workers = workers
-                        )
-                    }
-                    composable<SuperAdminDest.Reports> {
-                        ReportsScreen(
-                            sales = sales,
-                            onBack = navigateBackToDashboard
-                        )
-                    }
-                    composable<SuperAdminDest.Control> {
-                        AdminControlScreen(
-                            workspace = workspace,
-                            appConfig = appConfig,
-                            auditLogs = auditLogs,
-                            onToggleWorkspaceMaintenance = superVm::setWorkspaceMaintenance,
-                            onToggleGlobalKillSwitch = superVm::setGlobalKillSwitch,
-                            onRunDailyBackup = superVm::triggerDailyBackup,
-                            isSuperAdmin = true,
-                            onBack = navigateBackToDashboard,
-                            updateReport = updateController.report,
-                            isCheckingUpdate = updateController.isChecking,
-                            onCheckUpdate = updateController::checkNow,
-                            onResetWorkspaceData = superVm::resetWorkspaceData
-                        )
-                    }
-                    composable<SuperAdminDest.Profile> {
-                        ProfileScreen(
-                            displayName = user.displayName ?: "Super Admin",
-                            email = user.email ?: BillPulseRepository.SUPER_ADMIN_EMAIL,
-                            roleLabel = "Super Admin • Platform Root",
-                            worker = null,
-                            isBusy = false,
-                            onUploadPhoto = null,
-                            onChangePin = null,
-                            onSignOut = onSignOut
-                        )
-                    }
-                    composable<SuperAdminDest.Settings> {
-                        SettingsScreen(
-                            settings = settings,
-                            onSelectPalette = themeViewModel::setPalette,
-                            onSelectThemeMode = themeViewModel::setThemeMode,
-                            onToggleBiometric = themeViewModel::setBiometricEnabled,
-                            onToggleNotifications = themeViewModel::setNotificationsEnabled,
-                            onAcceptTerms = { themeViewModel.setTermsAccepted(true) },
-                            appConfig = appConfig,
-                            updateReport = updateController.report,
-                            isCheckingUpdate = updateController.isChecking,
-                            onCheckUpdate = updateController::checkNow,
-                            isSuperAdmin = true,
-                            onResetWorkspaceData = superVm::resetWorkspaceData,
-                            showInviteShareApk = true,
-                            inviteBusinessName = workspace.businessName,
-                            inviteDownloadUrl = updateController.report.downloadUrl
-                        )
-                    }
+                        composable<SuperAdminDest.Admins> {
+                            AdminManagementScreen(
+                                admins = admins,
+                                workspaces = workspaces,
+                                shops = shops,
+                                workers = workers,
+                                sales = emptyList(),
+                                onAddAdmin = { n, e, b, m -> superVm.addAdmin(n, e, b, m) },
+                                onUpdateAdmin = superVm::updateAdmin,
+                                onToggleStatus = superVm::toggleAdminStatus,
+                                onAddAdminWithLicense = superVm::addAdmin,
+                                onActivateLicense = superVm::activateAdminLicense,
+                                onDeactivateLicense = superVm::deactivateAdminLicense,
+                                onRenewLicense = superVm::renewAdminLicense,
+                                onDeleteAdmin = superVm::deleteAdmin
+                            )
+                        }
+                        composable<SuperAdminDest.Shops> {
+                            ShopManagementScreen(
+                                shops = shops,
+                                workers = workers,
+                                sales = emptyList(),
+                                onAddShop = { n, a, p -> superVm.addShop(n, a, p) },
+                                onUpdateShop = superVm::updateShop,
+                                onToggleStatus = superVm::toggleShopStatus,
+                                workspaceOptions = workspaces,
+                                onAddShopToOwner = superVm::addShop,
+                                onRequestDeleteShop = superVm::requestShopDelete,
+                                onCancelDeleteRequest = superVm::cancelShopDeleteRequest,
+                                onDeleteShop = superVm::deleteShop,
+                                onBack = navigateBackToDashboard,
+                                showCollectionDetails = false
+                            )
+                        }
+                        composable<SuperAdminDest.Workers> {
+                            val blockedEmails = remember(admins, workspaces) {
+                                (admins.map { it.email } +
+                                    workspaces.map { it.ownerEmail } +
+                                    listOf(BillPulseRepository.SUPER_ADMIN_EMAIL))
+                                    .filter { it.isNotBlank() }
+                                    .toSet()
+                            }
+                            WorkerManagementScreen(
+                                workers = workers,
+                                shops = shops,
+                                onAddWorker = superVm::addWorker,
+                                onUpdateWorker = superVm::updateWorker,
+                                onResetPin = superVm::resetWorkerPin,
+                                onToggleStatus = superVm::toggleWorkerStatus,
+                                blockedEmails = blockedEmails,
+                                onRequestDeleteWorker = superVm::requestWorkerDelete,
+                                onCancelDeleteRequest = superVm::cancelWorkerDeleteRequest,
+                                onDeleteWorker = superVm::deleteWorker,
+                                onBack = navigateBackToDashboard
+                            )
+                        }
+                        composable<SuperAdminDest.Profile> {
+                            ProfileScreen(
+                                displayName = user.displayName ?: "Super Admin",
+                                email = user.email ?: BillPulseRepository.SUPER_ADMIN_EMAIL,
+                                roleLabel = "Super Admin • Platform Root",
+                                worker = null,
+                                isBusy = false,
+                                onUploadPhoto = null,
+                                onChangePin = null,
+                                onSignOut = onSignOut
+                            )
+                        }
+                        composable<SuperAdminDest.Settings> {
+                            SettingsScreen(
+                                settings = settings,
+                                onSelectPalette = themeViewModel::setPalette,
+                                onSelectThemeMode = themeViewModel::setThemeMode,
+                                onToggleBiometric = themeViewModel::setBiometricEnabled,
+                                onToggleNotifications = themeViewModel::setNotificationsEnabled,
+                                onAcceptTerms = { themeViewModel.setTermsAccepted(true) },
+                                appConfig = appConfig,
+                                updateReport = updateController.report,
+                                isCheckingUpdate = updateController.isChecking,
+                                onCheckUpdate = updateController::checkNow,
+                                isSuperAdmin = true,
+                                onResetWorkspaceData = superVm::resetWorkspaceData,
+                                showInviteShareApk = true,
+                                inviteBusinessName = workspace.businessName,
+                                inviteDownloadUrl = updateController.report.downloadUrl
+                            )
+                        }
                     }
                 }
             }

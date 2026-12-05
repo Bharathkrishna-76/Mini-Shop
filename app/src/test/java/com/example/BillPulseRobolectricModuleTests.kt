@@ -913,7 +913,7 @@ class BillPulseRobolectricModuleTests {
     }
 
     @Test
-    fun `module 13 super admin dashboard wires all hub tiles and regular admin control hides global kill switch`() {
+    fun `module 13 super admin dashboard shows only licenses shops and workers without collection reports logs or share`() {
         val clicked = mutableListOf<String>()
         val sampleAdmins = listOf(
             AdminAccount(id = "adm-1", ownerId = "super-uid", name = "Priya Sharma", email = "priya.retail@gmail.com", businessName = "Sharma Retail", mobile = "9876500001", status = "ACTIVE")
@@ -936,26 +936,29 @@ class BillPulseRobolectricModuleTests {
                     onNavigateAnalytics = { clicked.add("analytics") },
                     onNavigateReports = { clicked.add("reports") },
                     onNavigateControl = { clicked.add("control") },
-                    onNavigateHistory = { clicked.add("history") }
+                    onNavigateHistory = { clicked.add("history") },
+                    onOpenInviteShareApk = { clicked.add("share") }
                 )
             }
         }
 
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Platform Revenue Today").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("admin_invite_share_apk_card").assertDoesNotExist()
         composeTestRule.onNodeWithTag("super_admin_dashboard_list").performScrollToIndex(2)
         composeTestRule.waitForIdle()
         listOf(
             "super_quick_admins",
             "super_quick_shops",
-            "super_quick_workers",
-            "super_quick_products",
-            "super_quick_reports",
-            "super_quick_control"
+            "super_quick_workers"
         ).forEach { tag ->
             composeTestRule.onNodeWithTag(tag).performScrollTo().performClick()
             composeTestRule.waitForIdle()
         }
-        assertEquals(listOf("admins", "shops", "workers", "products", "reports", "control"), clicked)
+        composeTestRule.onNodeWithTag("super_quick_products").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("super_quick_reports").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("super_quick_control").assertDoesNotExist()
+        assertEquals(listOf("admins", "shops", "workers"), clicked)
     }
 
     @Test

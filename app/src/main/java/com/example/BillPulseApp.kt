@@ -674,8 +674,7 @@ private fun AdminShell(
                             updateReport = updateController.report,
                             isCheckingUpdate = updateController.isChecking,
                             onCheckUpdate = updateController::checkNow,
-                            onOpenUpdateDetails = updateController::openDetails,
-                            onOpenInviteShareApk = { showInviteShareApk = true }
+                            onOpenUpdateDetails = updateController::openDetails
                         )
                     }
                     composable<AdminDest.Shops> {

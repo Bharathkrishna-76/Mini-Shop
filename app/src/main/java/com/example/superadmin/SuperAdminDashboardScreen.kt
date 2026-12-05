@@ -27,13 +27,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.Analytics
-import androidx.compose.material.icons.filled.Assessment
-import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.Inventory2
-import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.SupervisorAccount
 import androidx.compose.material3.FilledTonalButton
@@ -56,14 +51,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.firebase.AdminAccount
-import com.example.firebase.AdminStatus
 import com.example.firebase.AppConfig
-import com.example.firebase.BillPulseRepository
+import com.example.firebase.LicenseStatus
 import com.example.firebase.SaleRecord
 import com.example.firebase.Shop
 import com.example.firebase.Worker
 import com.example.firebase.Workspace
-import com.example.share.InviteShareApkCard
 import com.example.theme.LocalBillPulseColors
 import com.example.theme.MonoFontFamily
 import com.example.ui.components.EmptyStateBanner
@@ -71,12 +64,9 @@ import com.example.ui.components.Formatters
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GradientHeader
 import com.example.ui.components.KpiMetricCard
-import com.example.ui.components.MiniSparklineChart
 import com.example.ui.components.StatusPill
 import com.example.ui.components.responsiveHorizontalPadding
-import com.example.update.AppUpdateChecker
 import com.example.update.AppUpdateReport
-import com.example.update.AppUpdateStatusBannerCard
 
 private data class SuperAdminModuleSpec(
     val label: String,
@@ -96,14 +86,14 @@ fun SuperAdminDashboardScreen(
     workspaces: List<Workspace>,
     shops: List<Shop>,
     workers: List<Worker>,
-    sales: List<SaleRecord>,
+    sales: List<SaleRecord> = emptyList(),
     onNavigateAdmins: () -> Unit,
     onNavigateShops: () -> Unit,
     onNavigateWorkers: () -> Unit,
-    onNavigateProducts: () -> Unit,
-    onNavigateAnalytics: () -> Unit,
-    onNavigateReports: () -> Unit,
-    onNavigateControl: () -> Unit,
+    onNavigateProducts: () -> Unit = {},
+    onNavigateAnalytics: () -> Unit = {},
+    onNavigateReports: () -> Unit = {},
+    onNavigateControl: () -> Unit = {},
     onNavigateHistory: () -> Unit = {},
     updateReport: AppUpdateReport? = null,
     isCheckingUpdate: Boolean = false,
@@ -112,42 +102,22 @@ fun SuperAdminDashboardScreen(
     onOpenInviteShareApk: (() -> Unit)? = null
 ) {
     val customColors = LocalBillPulseColors.current
-    val effectiveUpdateReport = updateReport ?: remember(appConfig) {
-        AppUpdateChecker.evaluateAppUpdateStatus(appConfig = appConfig)
-    }
     val fontScale = LocalDensity.current.fontScale
-    val today = remember { BillPulseRepository.todayString() }
-    val month = remember { BillPulseRepository.monthString() }
-
-    val todaySales = remember(sales, today) { sales.filter { it.sale.date == today } }
-    val monthSales = remember(sales, month) { sales.filter { it.sale.month == month } }
-    val todayTotal = remember(todaySales) { todaySales.sumOf { it.sale.amount } }
-    val monthTotal = remember(monthSales) { monthSales.sumOf { it.sale.amount } }
-    val totalAllTime = remember(sales) { sales.sumOf { it.sale.amount } }
-    val avgTicket = remember(sales, totalAllTime) {
-        if (sales.isNotEmpty()) totalAllTime / sales.size else 0.0
-    }
-
-    val sparklineValues = remember(sales) {
-        sales.map { it.sale }
-            .groupBy { it.date }
-            .entries
-            .sortedBy { it.key }
-            .takeLast(7)
-            .map { entry -> entry.value.sumOf { it.amount } }
-    }
 
     val activeAdminsCount = remember(admins) { admins.count { it.isAccessAllowed() } }
+    val attentionLicensesCount = remember(admins) {
+        admins.count {
+            val status = it.effectiveLicenseStatus()
+            status == LicenseStatus.EXPIRED || status == LicenseStatus.DEACTIVATED
+        }
+    }
     val activeShopsCount = remember(shops) { shops.count { it.status == "ACTIVE" } }
     val activeWorkersCount = remember(workers) { workers.count { it.status == "ACTIVE" } }
-    val deleteRequestCount = remember(shops, workers) {
-        shops.count { it.deleteRequested } + workers.count { it.deleteRequested }
-    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         GradientHeader(
             title = "${Formatters.greetingForHour()}, Super Admin",
-            subtitle = "Single Super Admin Control Center",
+            subtitle = "Admin Licenses, Shops & Staff Directory",
             badgeText = if (appConfig.maintenanceMode) "GLOBAL LOCK ON" else "SUPER ADMIN"
         )
 
@@ -164,12 +134,30 @@ fun SuperAdminDashboardScreen(
             val compactAdminCard = maxWidth < 360.dp && fontScale >= 1.5f
 
             val modules = listOf(
-                SuperAdminModuleSpec("Admins", "$activeAdminsCount active", Icons.Filled.SupervisorAccount, MaterialTheme.colorScheme.primary, "super_quick_admins", onNavigateAdmins),
-                SuperAdminModuleSpec("Shops", "$activeShopsCount active", Icons.Filled.Storefront, customColors.success, "super_quick_shops", onNavigateShops),
-                SuperAdminModuleSpec("Workers", "$activeWorkersCount staff", Icons.Filled.Groups, MaterialTheme.colorScheme.tertiary, "super_quick_workers", onNavigateWorkers),
-                SuperAdminModuleSpec("Products", "Catalog", Icons.Filled.Inventory2, MaterialTheme.colorScheme.secondary, "super_quick_products", onNavigateProducts),
-                SuperAdminModuleSpec("Reports", "Exports", Icons.Filled.Assessment, customColors.warning, "super_quick_reports", onNavigateReports),
-                SuperAdminModuleSpec("Control", "Global Lock", Icons.Filled.Security, MaterialTheme.colorScheme.error, "super_quick_control", onNavigateControl)
+                SuperAdminModuleSpec(
+                    label = "Licenses",
+                    caption = "$activeAdminsCount active",
+                    icon = Icons.Filled.SupervisorAccount,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    testTag = "super_quick_admins",
+                    onClick = onNavigateAdmins
+                ),
+                SuperAdminModuleSpec(
+                    label = "Shops",
+                    caption = "$activeShopsCount active",
+                    icon = Icons.Filled.Storefront,
+                    accentColor = customColors.success,
+                    testTag = "super_quick_shops",
+                    onClick = onNavigateShops
+                ),
+                SuperAdminModuleSpec(
+                    label = "Workers",
+                    caption = "$activeWorkersCount staff",
+                    icon = Icons.Filled.Groups,
+                    accentColor = MaterialTheme.colorScheme.tertiary,
+                    testTag = "super_quick_workers",
+                    onClick = onNavigateWorkers
+                )
             )
 
             LazyColumn(
@@ -179,10 +167,10 @@ fun SuperAdminDashboardScreen(
                     .fillMaxSize()
                     .testTag("super_admin_dashboard_list")
             ) {
-                // 1. Platform Revenue Pulse Card
+                // 1. License & Directory Overview Card (No Sales / Collection Details)
                 item {
                     GlassCard(
-                        onClick = onNavigateAnalytics,
+                        onClick = onNavigateAdmins,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("super_admin_pulse_card")
@@ -195,13 +183,13 @@ fun SuperAdminDashboardScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f, fill = false)) {
                                     Text(
-                                        text = "Platform Revenue Today",
+                                        text = "Active Admin Licenses",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Spacer(Modifier.height(2.dp))
                                     Text(
-                                        text = Formatters.currency(todayTotal),
+                                        text = "$activeAdminsCount / ${admins.size}",
                                         style = MaterialTheme.typography.headlineMedium.copy(
                                             fontFamily = MonoFontFamily,
                                             fontWeight = FontWeight.Bold
@@ -210,19 +198,8 @@ fun SuperAdminDashboardScreen(
                                     )
                                 }
                                 StatusPill(
-                                    text = "${todaySales.size} bills today",
-                                    color = customColors.success
-                                )
-                            }
-
-                            if (sparklineValues.isNotEmpty()) {
-                                Spacer(Modifier.height(10.dp))
-                                MiniSparklineChart(
-                                    values = sparklineValues,
-                                    lineColor = customColors.success,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(50.dp)
+                                    text = if (attentionLicensesCount > 0) "$attentionLicensesCount need attention" else "All licenses healthy",
+                                    color = if (attentionLicensesCount > 0) customColors.warning else customColors.success
                                 )
                             }
 
@@ -236,18 +213,18 @@ fun SuperAdminDashboardScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        SuperStatColumn("This Month", Formatters.compactCurrency(monthTotal), Modifier.weight(1f))
-                                        SuperStatColumn("Avg Ticket", Formatters.compactCurrency(avgTicket), Modifier.weight(1f))
+                                        SuperStatColumn("Admin Shops", shops.size.toString(), Modifier.weight(1f))
+                                        SuperStatColumn("Workers", workers.size.toString(), Modifier.weight(1f))
                                     }
                                     FilledTonalButton(
-                                        onClick = onNavigateAnalytics,
+                                        onClick = onNavigateAdmins,
                                         shape = RoundedCornerShape(12.dp),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                                     ) {
-                                        Text("Analytics", style = MaterialTheme.typography.labelMedium)
+                                        Text("Licenses", style = MaterialTheme.typography.labelMedium)
                                         Spacer(Modifier.width(4.dp))
-                                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Open Analytics", modifier = Modifier.size(16.dp))
+                                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Manage Licenses", modifier = Modifier.size(16.dp))
                                     }
                                 }
                             } else {
@@ -256,17 +233,17 @@ fun SuperAdminDashboardScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    SuperStatColumn("This Month", Formatters.compactCurrency(monthTotal), Modifier.weight(1f))
-                                    SuperStatColumn("Avg Ticket", Formatters.compactCurrency(avgTicket), Modifier.weight(1f))
+                                    SuperStatColumn("Admin Shops", shops.size.toString(), Modifier.weight(1f))
+                                    SuperStatColumn("Workers", workers.size.toString(), Modifier.weight(1f))
                                     FilledTonalButton(
-                                        onClick = onNavigateAnalytics,
+                                        onClick = onNavigateAdmins,
                                         shape = RoundedCornerShape(12.dp),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
-                                        Text("Analytics", style = MaterialTheme.typography.labelMedium)
+                                        Text("Licenses", style = MaterialTheme.typography.labelMedium)
                                         Spacer(Modifier.width(4.dp))
-                                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Open Analytics", modifier = Modifier.size(16.dp))
+                                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Manage Licenses", modifier = Modifier.size(16.dp))
                                     }
                                 }
                             }
@@ -274,14 +251,14 @@ fun SuperAdminDashboardScreen(
                     }
                 }
 
-                // 2. Hierarchy Snapshot KPIs
+                // 2. Directory & License Snapshot KPIs
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         val kpiList = listOf(
                             Triple("Licensed Admins", admins.size.toString(), Icons.Filled.SupervisorAccount) to (MaterialTheme.colorScheme.primary to "$activeAdminsCount active"),
-                            Triple("Workspaces", workspaces.size.coerceAtLeast(1).toString(), Icons.Filled.Business) to (MaterialTheme.colorScheme.secondary to if (deleteRequestCount > 0) "$deleteRequestCount del req" else "1 Super Admin"),
-                            Triple("Total Shops", shops.size.toString(), Icons.Filled.Storefront) to (customColors.success to "$activeShopsCount active"),
-                            Triple("Total Workers", workers.size.toString(), Icons.Filled.Groups) to (MaterialTheme.colorScheme.tertiary to "$activeWorkersCount active")
+                            Triple("License Alerts", attentionLicensesCount.toString(), Icons.Filled.Key) to ((if (attentionLicensesCount > 0) customColors.warning else customColors.success) to (if (attentionLicensesCount > 0) "Expired / Off" else "Cloud verified")),
+                            Triple("Admin Shops", shops.size.toString(), Icons.Filled.Storefront) to (customColors.success to "$activeShopsCount active"),
+                            Triple("Workers", workers.size.toString(), Icons.Filled.Groups) to (MaterialTheme.colorScheme.tertiary to "$activeWorkersCount active")
                         )
                         if (stackKpis) {
                             kpiList.forEach { (main, style) ->
@@ -316,7 +293,7 @@ fun SuperAdminDashboardScreen(
                     }
                 }
 
-                // 3. Super Admin Command Hub
+                // 3. Super Admin Hub (Licenses, Shops, Workers Only)
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
@@ -459,37 +436,6 @@ fun SuperAdminDashboardScreen(
                                 }
                             }
                         }
-                    }
-                }
-
-                // 5. Recent Platform Sales Footer Link
-                if (sales.isNotEmpty()) {
-                    item {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = "Total Platform Bills: ${sales.size}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.align(Alignment.CenterVertically)
-                            )
-                            TextButton(onClick = onNavigateHistory) {
-                                Text("Billing History")
-                            }
-                        }
-                    }
-                }
-
-                if (onOpenInviteShareApk != null) {
-                    item {
-                        InviteShareApkCard(
-                            businessName = workspace.businessName,
-                            downloadUrl = effectiveUpdateReport.downloadUrl,
-                            onOpenInviteDialog = onOpenInviteShareApk
-                        )
                     }
                 }
 

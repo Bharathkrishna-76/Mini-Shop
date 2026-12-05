@@ -131,9 +131,6 @@ fun AdminManagementScreen(
     }
     val shopsByOwner = remember(shops) { shops.groupBy { it.ownerId } }
     val workersByOwner = remember(workers) { workers.groupBy { it.ownerId } }
-    val revenueByOwner = remember(sales) {
-        sales.groupBy { it.sale.ownerId }.mapValues { (_, list) -> list.sumOf { it.sale.amount } }
-    }
 
     val filteredAdmins = remember(admins, searchQuery, filter) {
         val q = searchQuery.trim().lowercase()
@@ -355,7 +352,6 @@ fun AdminManagementScreen(
                             }
                             val adminShops = if (resolvedUid.isBlank()) emptyList() else shopsByOwner[resolvedUid].orEmpty()
                             val adminWorkers = if (resolvedUid.isBlank()) emptyList() else workersByOwner[resolvedUid].orEmpty()
-                            val adminRevenue = if (resolvedUid.isBlank()) 0.0 else revenueByOwner[resolvedUid] ?: 0.0
                             val isAccountActive = admin.statusEnum() == AdminStatus.ACTIVE
                             val effectiveLicense = admin.effectiveLicenseStatus()
                             val licenseColor = when (effectiveLicense) {
@@ -486,10 +482,8 @@ fun AdminManagementScreen(
                                             Text("${adminWorkers.size} Workers", style = MaterialTheme.typography.labelMedium)
                                         }
                                         Text(
-                                            text = if (resolvedUid.isBlank()) "Pending Sign-In"
-                                            else "Sales ${Formatters.compactCurrency(adminRevenue)}",
+                                            text = if (resolvedUid.isBlank()) "Pending Sign-In" else "Account Linked",
                                             style = MaterialTheme.typography.labelMedium.copy(
-                                                fontFamily = MonoFontFamily,
                                                 fontWeight = FontWeight.SemiBold
                                             ),
                                             color = if (resolvedUid.isBlank()) customColors.warning else customColors.success

@@ -102,7 +102,8 @@ fun ShopManagementScreen(
     onRequestDeleteShop: (Shop, String) -> Unit = { _, _ -> },
     onCancelDeleteRequest: (Shop) -> Unit = {},
     onDeleteShop: (Shop) -> Unit = {},
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    showCollectionDetails: Boolean = true
 ) {
     var showFormDialog by remember { mutableStateOf(false) }
     var editingShop by remember { mutableStateOf<Shop?>(null) }
@@ -119,6 +120,11 @@ fun ShopManagementScreen(
     }
     val workerCountByShop = remember(workers) {
         workers.groupingBy { it.shopId }.eachCount()
+    }
+    val ownerNameByUid = remember(workspaceOptions) {
+        workspaceOptions.associate { ws ->
+            ws.ownerId to ws.businessName.ifBlank { ws.ownerName.ifBlank { ws.ownerEmail } }
+        }
     }
 
     val filteredShops = remember(shops, searchQuery, filterMode) {
@@ -294,13 +300,19 @@ fun ShopManagementScreen(
                             color = customColors.warning
                         )
                     }
+                    val ownerLabel = ownerNameByUid[shop.ownerId]
+                    if (!showCollectionDetails && !ownerLabel.isNullOrBlank()) {
+                        Text("Admin Business: $ownerLabel", style = MaterialTheme.typography.bodyMedium)
+                    }
                     Text("Assigned Workers: ${shopWorkers.size}", style = MaterialTheme.typography.bodyMedium)
-                    Text("Total Bills: $shopBills", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "Total Revenue: ${Formatters.currency(shopRevenue)}",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    if (showCollectionDetails) {
+                        Text("Total Bills: $shopBills", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Total Revenue: ${Formatters.currency(shopRevenue)}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -510,11 +522,22 @@ fun ShopManagementScreen(
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Column {
-                                            Text(
-                                                text = Formatters.currency(branchSales),
-                                                style = MaterialTheme.typography.titleMedium,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
+                                            if (showCollectionDetails) {
+                                                Text(
+                                                    text = Formatters.currency(branchSales),
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            } else {
+                                                val ownerLabel = ownerNameByUid[shop.ownerId]
+                                                if (!ownerLabel.isNullOrBlank()) {
+                                                    Text(
+                                                        text = ownerLabel,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
+                                            }
                                             Text(
                                                 text = "$branchWorkers workers assigned",
                                                 style = MaterialTheme.typography.bodySmall,

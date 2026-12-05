@@ -502,16 +502,6 @@ fun AdminDashboardScreen(
                     }
                 }
 
-                if (onOpenInviteShareApk != null) {
-                    item {
-                        InviteShareApkCard(
-                            businessName = workspace.businessName,
-                            downloadUrl = effectiveUpdateReport.downloadUrl,
-                            onOpenInviteDialog = onOpenInviteShareApk
-                        )
-                    }
-                }
-
                 item { Spacer(Modifier.height(8.dp)) }
             }
         }
