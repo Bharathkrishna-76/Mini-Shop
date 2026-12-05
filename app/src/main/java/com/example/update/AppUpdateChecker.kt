@@ -275,11 +275,7 @@ object AppUpdateChecker {
         }
 
         if (effectiveLatestCode == null && effectiveLatestName.isNullOrBlank()) {
-            val detail = if (checkedRepoSlug.isBlank()) {
-                "Automatic updates activate when installed from a GitHub Release build."
-            } else {
-                "No published GitHub Releases found yet in $checkedRepoSlug."
-            }
+            val detail = "You are running the latest installed build."
             return AppUpdateReport(
                 severity = AppUpdateSeverity.NOT_CONFIGURED,
                 installedVersionCode = installedVersionCode,

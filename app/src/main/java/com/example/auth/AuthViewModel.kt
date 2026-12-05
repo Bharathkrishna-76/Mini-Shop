@@ -32,9 +32,12 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -147,6 +150,15 @@ class AuthViewModel(
     private val _authError = MutableStateFlow<String?>(null)
     val authError: StateFlow<String?> = _authError.asStateFlow()
 
+    private sealed interface RoleResolutionOutcome {
+        data class Route(
+            val state: AuthRouteState,
+            val postReadyTask: (suspend () -> Unit)? = null
+        ) : RoleResolutionOutcome
+
+        data class Denied(val reason: String) : RoleResolutionOutcome
+    }
+
     private val _biometricPassed = MutableStateFlow(false)
     private var splashFinished = false
     private var requireBiometric = false
@@ -154,11 +166,36 @@ class AuthViewModel(
     private var activeResolvedUid: String? = null
     private var resolveJob: Job? = null
     private var autoSignInJob: Job? = null
+    private var prefetchedUid: String? = null
+    private var prefetchedDeferred: Deferred<RoleResolutionOutcome>? = null
 
     private tailrec fun Context.findActivity(): Activity? = when (this) {
         is Activity -> this
         is ContextWrapper -> baseContext.findActivity()
         else -> null
+    }
+
+    private fun clearPrefetch() {
+        prefetchedDeferred?.cancel()
+        prefetchedDeferred = null
+        prefetchedUid = null
+    }
+
+    /**
+     * Silently warms up role verification, Cloud Clock sync, and workspace lookup while the user
+     * is still on Splash or scanning their fingerprint on [AuthRouteState.BiometricGate].
+     * Never changes [_routeState] or signs out until biometric verification completes.
+     */
+    private fun startPrefetchIfNeeded(user: FirebaseUser) {
+        val existing = prefetchedDeferred
+        if (prefetchedUid == user.uid && existing != null && !existing.isCancelled) {
+            return
+        }
+        clearPrefetch()
+        prefetchedUid = user.uid
+        prefetchedDeferred = viewModelScope.async {
+            computeRoleResolution(user)
+        }
     }
 
     fun onSplashComplete(biometricEnabled: Boolean) {
@@ -174,13 +211,21 @@ class AuthViewModel(
 
     fun onAuthStateUpdated(user: FirebaseUser?, biometricEnabled: Boolean) {
         requireBiometric = biometricEnabled
-        if (!splashFinished) return
+        if (!splashFinished) {
+            if (user != null) {
+                startPrefetchIfNeeded(user)
+            } else {
+                clearPrefetch()
+            }
+            return
+        }
         evaluateCurrentUser(user, forceResolve = false)
     }
 
     private fun evaluateCurrentUser(user: FirebaseUser?, forceResolve: Boolean) {
         if (user == null) {
             resolveJob?.cancel()
+            clearPrefetch()
             activeResolvedUid = null
             _biometricPassed.value = false
             _routeState.value = AuthRouteState.Unauthenticated
@@ -190,6 +235,7 @@ class AuthViewModel(
             resolveJob?.cancel()
             activeResolvedUid = null
             _routeState.value = AuthRouteState.BiometricGate(user)
+            startPrefetchIfNeeded(user)
             return
         }
         val current = _routeState.value
@@ -200,143 +246,58 @@ class AuthViewModel(
                 current is AuthRouteState.WorkerFirstLoginPhoto ||
                 current is AuthRouteState.ResolvingRole)
         if (forceResolve || !alreadyResolvedForUser) {
-            resolveUserRole(user)
+            resolveUserRole(user, allowPrefetch = true)
         }
     }
 
     fun refreshSession() {
         val current = auth.currentUser
         if (current != null) {
-            resolveUserRole(current)
+            clearPrefetch()
+            resolveUserRole(current, allowPrefetch = false)
         } else {
             _routeState.value = AuthRouteState.Unauthenticated
         }
     }
 
-    private fun resolveUserRole(user: FirebaseUser) {
+    private fun resolveUserRole(user: FirebaseUser, allowPrefetch: Boolean) {
         resolveJob?.cancel()
         activeResolvedUid = user.uid
+
+        val reusablePrefetch = if (allowPrefetch &&
+            prefetchedUid == user.uid &&
+            prefetchedDeferred != null &&
+            prefetchedDeferred?.isCancelled == false
+        ) {
+            prefetchedDeferred.also {
+                prefetchedDeferred = null
+                prefetchedUid = null
+            }
+        } else {
+            clearPrefetch()
+            null
+        }
+
         resolveJob = viewModelScope.launch {
-            _routeState.value = AuthRouteState.ResolvingRole(user)
+            // Skip flashing the full-screen loading spinner if background prefetch already completed
+            if (reusablePrefetch == null || !reusablePrefetch.isCompleted) {
+                _routeState.value = AuthRouteState.ResolvingRole(user)
+            }
             try {
-                val userEmail = user.email?.trim()?.lowercase(java.util.Locale.US).orEmpty()
-
-                if (userEmail == BillPulseRepository.SUPER_ADMIN_EMAIL) {
-                    // Best-effort sync of Firebase Cloud Clock so Super Admin license views match server UTC time
-                    repository.syncFirebaseServerTimeMillis()
-                    val existingWs = repository.getWorkspaceOnce(user.uid)
-                    if (existingWs != null) {
-                        repository.ensureDefaultShopIfEmpty(user.uid)
-                        _routeState.value = AuthRouteState.SuperAdminReady(user, existingWs)
-                    } else {
-                        val defaultName = user.displayName?.takeIf { it.isNotBlank() }
-                            ?.let { "$it Enterprise" } ?: "BillPulse HQ"
-                        val created = repository.createOrEnsureWorkspace(defaultName)
-                        created.fold(
-                            onSuccess = { ws ->
-                                _routeState.value = AuthRouteState.SuperAdminReady(user, ws)
-                            },
-                            onFailure = { err ->
-                                denyUnauthorizedLogin(
-                                    "Login Denied: Failed to initialize Super Admin hub (${err.localizedMessage ?: "error"})."
-                                )
-                            }
-                        )
-                    }
-                    return@launch
-                }
-
-                // Check Super Admin Global Remote Kill-Switch from server before granting Admin/Worker access
-                val globalConfig = repository.fetchAppConfigFromServer().getOrNull()
-                if (globalConfig?.maintenanceMode == true) {
-                    _routeState.value = AuthRouteState.MaintenanceBlocked(
-                        message = globalConfig.maintenanceMessage.ifBlank {
-                            "Platform maintenance is currently active by Super Admin."
-                        },
-                        isGlobal = true
-                    )
-                    return@launch
-                }
-
-                val adminAccount = repository.findAdminForCurrentUser(fromServerOnly = true)
-                val worker = if (adminAccount == null) repository.findWorkerForCurrentUser() else null
-                val workerWs = if (worker != null && worker.statusEnum() == WorkerStatus.ACTIVE) {
-                    repository.getWorkspaceOnce(worker.ownerId)
-                } else null
-
-                // Fail-closed Firebase Cloud Clock verification for Admin accounts to prevent device-clock rollback tampering
-                val verifiedNowMillis = if (adminAccount != null) {
-                    val clockResult = repository.syncFirebaseServerTimeMillis()
-                    if (clockResult.isFailure) {
-                        denyUnauthorizedLogin(
-                            "Login Denied: Unable to verify license with Firebase Cloud Clock. Check your internet connection and try again."
-                        )
-                        return@launch
-                    }
-                    clockResult.getOrThrow()
-                } else {
-                    com.example.firebase.FirebaseServerClock.nowMillis()
-                }
-
-                when (val decision = evaluateRoleAccessDecision(userEmail, adminAccount, worker, workerWs, nowMillis = verifiedNowMillis)) {
-                    RoleAccessDecision.SuperAdminAccess -> Unit
-                    is RoleAccessDecision.Denied -> {
-                        val clockNote = if (adminAccount != null && com.example.firebase.FirebaseServerClock.isDeviceClockTampered) {
-                            " (Device clock mismatch detected; verified via Firebase Cloud Clock.)"
-                        } else ""
-                        denyUnauthorizedLogin(decision.reason + clockNote)
-                    }
-                    is RoleAccessDecision.AdminAccess -> {
-                        val acct = decision.adminAccount
-                        val claimResult = repository.claimAdminSessionIfNeeded(acct)
-                        if (claimResult.isFailure) {
-                            denyUnauthorizedLogin(
-                                "Login Denied: Unable to verify Admin session (${claimResult.exceptionOrNull()?.localizedMessage ?: "error"})."
-                            )
-                            return@launch
-                        }
-                        val existingWs = repository.getWorkspaceOnce(user.uid)
-                        if (existingWs != null) {
-                            repository.ensureDefaultShopIfEmpty(user.uid)
-                            _routeState.value = AuthRouteState.AdminReady(user, existingWs, acct)
-                        } else {
-                            val bizName = acct.businessName.ifBlank {
-                                user.displayName?.takeIf { it.isNotBlank() }?.let { "$it Enterprise" } ?: "Retail Workspace"
-                            }
-                            val created = repository.createOrEnsureWorkspace(bizName)
-                            created.fold(
-                                onSuccess = { ws ->
-                                    _routeState.value = AuthRouteState.AdminReady(user, ws, acct)
-                                },
-                                onFailure = { err ->
-                                    denyUnauthorizedLogin(
-                                        "Login Denied: Failed to initialize Admin workspace (${err.localizedMessage ?: "error"})."
-                                    )
-                                }
-                            )
-                        }
-                    }
-                    is RoleAccessDecision.WorkerAccess -> {
-                        val activeWorker = decision.worker
-                        repository.claimWorkerUidIfNeeded(activeWorker)
-                        when {
-                            decision.blockedByWorkspaceMaintenance -> {
-                                _routeState.value = AuthRouteState.MaintenanceBlocked(
-                                    message = decision.maintenanceMessage,
-                                    isGlobal = false,
-                                    workspaceOwnerId = activeWorker.ownerId
-                                )
-                            }
-                            decision.requiresFirstLoginPhoto -> {
-                                _routeState.value = AuthRouteState.WorkerFirstLoginPhoto(user, activeWorker)
-                            }
-                            else -> {
-                                _routeState.value = AuthRouteState.WorkerReady(user, activeWorker)
+                val outcome = reusablePrefetch?.await() ?: computeRoleResolution(user)
+                when (outcome) {
+                    is RoleResolutionOutcome.Route -> {
+                        _routeState.value = outcome.state
+                        outcome.postReadyTask?.let { backgroundTask ->
+                            viewModelScope.launch {
+                                runCatching { backgroundTask() }
                             }
                         }
                     }
+                    is RoleResolutionOutcome.Denied -> {
+                        denyUnauthorizedLogin(outcome.reason)
+                    }
                 }
-                return@launch
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -348,9 +309,163 @@ class AuthViewModel(
         }
     }
 
+    private suspend fun computeRoleResolution(user: FirebaseUser): RoleResolutionOutcome = coroutineScope {
+        val userEmail = user.email?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+
+        if (userEmail == BillPulseRepository.SUPER_ADMIN_EMAIL) {
+            val existingWs = repository.getWorkspaceOnce(user.uid, preferCache = true)
+            if (existingWs != null) {
+                return@coroutineScope RoleResolutionOutcome.Route(
+                    state = AuthRouteState.SuperAdminReady(user, existingWs),
+                    postReadyTask = {
+                        repository.syncFirebaseServerTimeMillis()
+                        repository.ensureDefaultShopIfEmpty(user.uid)
+                    }
+                )
+            }
+            val defaultName = user.displayName?.takeIf { it.isNotBlank() }
+                ?.let { "$it Enterprise" } ?: "BillPulse HQ"
+            val created = repository.createOrEnsureWorkspace(defaultName)
+            return@coroutineScope created.fold(
+                onSuccess = { ws ->
+                    RoleResolutionOutcome.Route(
+                        state = AuthRouteState.SuperAdminReady(user, ws),
+                        postReadyTask = { repository.syncFirebaseServerTimeMillis() }
+                    )
+                },
+                onFailure = { err ->
+                    RoleResolutionOutcome.Denied(
+                        "Login Denied: Failed to initialize Super Admin hub (${err.localizedMessage ?: "error"})."
+                    )
+                }
+            )
+        }
+
+        // Parallelize independent server checks to cut startup latency drastically
+        val globalConfigDeferred = async { repository.fetchAppConfigFromServer().getOrNull() }
+        val adminDeferred = async { repository.findAdminForCurrentUser(fromServerOnly = true) }
+        val workerDeferred = async { repository.findWorkerForCurrentUser() }
+        val clockDeferred = async { repository.syncFirebaseServerTimeMillis() }
+
+        val globalConfig = globalConfigDeferred.await()
+        if (globalConfig?.maintenanceMode == true) {
+            adminDeferred.cancel()
+            workerDeferred.cancel()
+            clockDeferred.cancel()
+            return@coroutineScope RoleResolutionOutcome.Route(
+                state = AuthRouteState.MaintenanceBlocked(
+                    message = globalConfig.maintenanceMessage.ifBlank {
+                        "Platform maintenance is currently active by Super Admin."
+                    },
+                    isGlobal = true
+                )
+            )
+        }
+
+        val adminAccount = adminDeferred.await()
+        val worker: Worker?
+        val workerWs: Workspace?
+        val verifiedNowMillis: Long
+
+        if (adminAccount != null) {
+            workerDeferred.cancel()
+            worker = null
+            workerWs = null
+            // Fail-closed Firebase Cloud Clock verification for Admin accounts
+            val clockResult = clockDeferred.await()
+            if (clockResult.isFailure) {
+                return@coroutineScope RoleResolutionOutcome.Denied(
+                    "Login Denied: Unable to verify license with Firebase Cloud Clock. Check your internet connection and try again."
+                )
+            }
+            verifiedNowMillis = clockResult.getOrThrow()
+        } else {
+            clockDeferred.cancel()
+            worker = workerDeferred.await()
+            workerWs = if (worker != null && worker.statusEnum() == WorkerStatus.ACTIVE) {
+                repository.getWorkspaceOnce(worker.ownerId)
+            } else {
+                null
+            }
+            verifiedNowMillis = com.example.firebase.FirebaseServerClock.nowMillis()
+        }
+
+        when (val decision = evaluateRoleAccessDecision(userEmail, adminAccount, worker, workerWs, nowMillis = verifiedNowMillis)) {
+            RoleAccessDecision.SuperAdminAccess -> RoleResolutionOutcome.Denied("Unexpected role resolution state.")
+            is RoleAccessDecision.Denied -> {
+                val clockNote = if (adminAccount != null && com.example.firebase.FirebaseServerClock.isDeviceClockTampered) {
+                    " (Device clock mismatch detected; verified via Firebase Cloud Clock.)"
+                } else ""
+                RoleResolutionOutcome.Denied(decision.reason + clockNote)
+            }
+            is RoleAccessDecision.AdminAccess -> {
+                val acct = decision.adminAccount
+                val isFirstBind = acct.adminUid != user.uid
+                if (isFirstBind) {
+                    val claimResult = repository.claimAdminSessionIfNeeded(acct)
+                    if (claimResult.isFailure) {
+                        return@coroutineScope RoleResolutionOutcome.Denied(
+                            "Login Denied: Unable to verify Admin session (${claimResult.exceptionOrNull()?.localizedMessage ?: "error"})."
+                        )
+                    }
+                }
+                val existingWs = repository.getWorkspaceOnce(user.uid, preferCache = !isFirstBind)
+                if (existingWs != null) {
+                    RoleResolutionOutcome.Route(
+                        state = AuthRouteState.AdminReady(user, existingWs, acct),
+                        postReadyTask = {
+                            if (!isFirstBind) {
+                                repository.claimAdminSessionIfNeeded(acct)
+                            }
+                            repository.ensureDefaultShopIfEmpty(user.uid)
+                        }
+                    )
+                } else {
+                    val bizName = acct.businessName.ifBlank {
+                        user.displayName?.takeIf { it.isNotBlank() }?.let { "$it Enterprise" } ?: "Retail Workspace"
+                    }
+                    val created = repository.createOrEnsureWorkspace(bizName)
+                    created.fold(
+                        onSuccess = { ws ->
+                            RoleResolutionOutcome.Route(
+                                state = AuthRouteState.AdminReady(user, ws, acct),
+                                postReadyTask = if (!isFirstBind) {
+                                    { repository.claimAdminSessionIfNeeded(acct) }
+                                } else null
+                            )
+                        },
+                        onFailure = { err ->
+                            RoleResolutionOutcome.Denied(
+                                "Login Denied: Failed to initialize Admin workspace (${err.localizedMessage ?: "error"})."
+                            )
+                        }
+                    )
+                }
+            }
+            is RoleAccessDecision.WorkerAccess -> {
+                val activeWorker = decision.worker
+                val needsUidClaim = activeWorker.workerUid != user.uid
+                if (needsUidClaim) {
+                    repository.claimWorkerUidIfNeeded(activeWorker)
+                }
+                val nextRoute = when {
+                    decision.blockedByWorkspaceMaintenance -> AuthRouteState.MaintenanceBlocked(
+                        message = decision.maintenanceMessage,
+                        isGlobal = false,
+                        workspaceOwnerId = activeWorker.ownerId
+                    )
+                    decision.requiresFirstLoginPhoto -> AuthRouteState.WorkerFirstLoginPhoto(user, activeWorker)
+                    else -> AuthRouteState.WorkerReady(user, activeWorker)
+                }
+                RoleResolutionOutcome.Route(state = nextRoute)
+            }
+        }
+    }
+
     private suspend fun denyUnauthorizedLogin(reason: String) {
         withContext(NonCancellable) {
             autoSignInJob?.cancel()
+            clearPrefetch()
             suppressAutoSignIn = true
             _authError.value = reason
             activeResolvedUid = null
@@ -532,6 +647,7 @@ class AuthViewModel(
                     Log.w(TAG, "Failed to clear credential state: ${e.message}")
                 } finally {
                     resolveJob?.cancel()
+                    clearPrefetch()
                     activeResolvedUid = null
                     _biometricPassed.value = false
                     auth.signOut()

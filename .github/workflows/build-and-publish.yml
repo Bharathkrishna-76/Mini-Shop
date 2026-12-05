@@ -297,23 +297,73 @@ jobs:
             EXTRA_FLAGS+=(--latest)
           fi
 
+          python3 - <<'PY'
+          import os, re, subprocess
+
+          release_tag = os.environ.get("RELEASE_TAG", "").strip()
+          custom_notes = os.environ.get("INPUT_RELEASE_NOTES", "").strip()
+
+          def run_git(args):
+              res = subprocess.run(["git"] + args, capture_output=True, text=True, check=False)
+              return res.stdout.strip() if res.returncode == 0 else ""
+
+          if custom_notes:
+              content = custom_notes
+          else:
+              tags_raw = run_git(["tag", "--list", "v*", "--sort=-v:refname"])
+              tags = [t.strip() for t in tags_raw.splitlines() if t.strip() and t.strip() != release_tag]
+              prev_tag = tags[0] if tags else ""
+
+              if prev_tag:
+                  log_raw = run_git(["log", f"{prev_tag}..HEAD", "--no-merges", "--pretty=format:%s"])
+                  header = f"Changes from {prev_tag} to {release_tag}:"
+              else:
+                  log_raw = run_git(["log", "-n", "12", "--no-merges", "--pretty=format:%s"])
+                  header = f"Changes in {release_tag}:"
+
+              seen = set()
+              bullets = []
+              skip_re = re.compile(r"^(merge\s|revert\s|wip\b|chore(\(release\))?:\s*bump|update\s+version)", re.IGNORECASE)
+              pr_suffix_re = re.compile(r"\s*\(#\d+\)\s*$")
+              url_re = re.compile(r"https?://\S+", re.IGNORECASE)
+
+              for line in log_raw.splitlines():
+                  msg = line.strip()
+                  if not msg or skip_re.search(msg):
+                      continue
+                  msg = pr_suffix_re.sub("", msg)
+                  msg = url_re.sub("", msg).strip(" -:\t")
+                  if not msg:
+                      continue
+                  key = msg.lower()
+                  if key in seen:
+                      continue
+                  seen.add(key)
+                  msg = msg[0].upper() + msg[1:] if len(msg) > 1 else msg.upper()
+                  bullets.append(f"- {msg}")
+                  if len(bullets) >= 15:
+                      break
+
+              if not bullets:
+                  bullets = ["- Stability, security, and performance improvements."]
+
+              content = header + "\n" + "\n".join(bullets)
+
+          with open("release-notes.txt", "w", encoding="utf-8") as f:
+              f.write(content.strip() + "\n")
+          print("Generated release-notes.txt:\n" + content)
+          PY
+
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             echo "Release $RELEASE_TAG already exists; uploading updated artifacts and metadata..."
             gh release upload "$RELEASE_TAG" "${FILES[@]}" --clobber
-            EDIT_FLAGS=(--title "BillPulse $RELEASE_TAG" "${EXTRA_FLAGS[@]}")
-            if [ -n "$INPUT_RELEASE_NOTES" ]; then
-              EDIT_FLAGS+=(--notes "$INPUT_RELEASE_NOTES")
-            fi
+            EDIT_FLAGS=(--title "BillPulse $RELEASE_TAG" --notes-file release-notes.txt "${EXTRA_FLAGS[@]}")
             gh release edit "$RELEASE_TAG" "${EDIT_FLAGS[@]}"
           else
-            CREATE_FLAGS=(--title "BillPulse $RELEASE_TAG" --target "$GITHUB_SHA" "${EXTRA_FLAGS[@]}")
-            if [ -n "$INPUT_RELEASE_NOTES" ]; then
-              CREATE_FLAGS+=(--notes "$INPUT_RELEASE_NOTES")
-            else
-              CREATE_FLAGS+=(--generate-notes)
-            fi
+            CREATE_FLAGS=(--title "BillPulse $RELEASE_TAG" --target "$GITHUB_SHA" --notes-file release-notes.txt "${EXTRA_FLAGS[@]}")
             gh release create "$RELEASE_TAG" "${FILES[@]}" "${CREATE_FLAGS[@]}"
           fi
+          rm -f release-notes.txt
 
       - name: Clean up decoded keystores and temporary secrets
         if: always()

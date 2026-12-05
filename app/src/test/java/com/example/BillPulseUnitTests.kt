@@ -668,6 +668,66 @@ class BillPulseUnitTests {
         assertTrue(com.example.update.InAppUpdateInstaller.isValidDownloadHttpsUrl(longGitHubSignedCdnUrl))
         assertFalse(com.example.update.InAppUpdateInstaller.isValidDownloadHttpsUrl("http://release-assets.githubusercontent.com/app.apk"))
     }
+
+    @Test
+    fun `release note formatter strips github urls and formats version-to-version bullet changes`() {
+        val ciGeneratedNotes = """
+            Changes from v1.0.9 to v1.1.0:
+            - Faster native APK update installation
+            - Instant login after fingerprint unlock
+            **Full Changelog**: https://github.com/Bharathkrishna-76/Mini-Shop/compare/v1.0.9...v1.1.0
+        """.trimIndent()
+
+        val formatted = com.example.update.formatCleanReleaseNotes(
+            rawNotes = ciGeneratedNotes,
+            fromVersion = "1.0.9",
+            toVersion = "v1.1.0"
+        )
+        assertTrue(formatted.contains("Changes from v1.0.9 to v1.1.0:"))
+        assertTrue(formatted.contains("• Faster native APK update installation"))
+        assertTrue(formatted.contains("• Instant login after fingerprint unlock"))
+        assertFalse(formatted.contains("github.com"))
+        assertFalse(formatted.contains("Full Changelog"))
+
+        // Legacy GitHub release that only had auto Full Changelog URL produces clean version diff fallback
+        val legacyOnlyUrl = "**Full Changelog**: https://github.com/Bharathkrishna-76/Mini-Shop/compare/v1.0.9...v1.1.0"
+        val fallback = com.example.update.formatCleanReleaseNotes(
+            rawNotes = legacyOnlyUrl,
+            fromVersion = "1.0.9",
+            toVersion = "v1.1.0"
+        )
+        assertTrue(fallback.contains("Changes from v1.0.9 to v1.1.0:"))
+        assertFalse(fallback.contains("github.com"))
+    }
+
+    @Test
+    fun `firebase server clock isSyncFresh stays false on cold start and true within monotonic window`() {
+        com.example.firebase.FirebaseServerClock.reset()
+        try {
+            assertFalse(com.example.firebase.FirebaseServerClock.isSyncFresh())
+            val serverNow = 1_765_000_000_000L
+            val anchorUptime = 100_000L
+            com.example.firebase.FirebaseServerClock.syncFromServerTimestamp(
+                serverMillis = serverNow,
+                wallClockMillis = serverNow,
+                elapsedRealtimeMillis = anchorUptime
+            )
+            assertTrue(
+                com.example.firebase.FirebaseServerClock.isSyncFresh(
+                    maxAgeMillis = 300_000L,
+                    elapsedRealtimeMillis = anchorUptime + 60_000L
+                )
+            )
+            assertFalse(
+                com.example.firebase.FirebaseServerClock.isSyncFresh(
+                    maxAgeMillis = 300_000L,
+                    elapsedRealtimeMillis = anchorUptime + 301_000L
+                )
+            )
+        } finally {
+            com.example.firebase.FirebaseServerClock.reset()
+        }
+    }
 }
 
 

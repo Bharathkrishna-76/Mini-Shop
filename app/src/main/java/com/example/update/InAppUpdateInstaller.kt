@@ -1,9 +1,14 @@
 package com.example.update
 
+import android.app.Activity
+import android.app.PendingIntent
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -14,7 +19,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -51,15 +58,22 @@ sealed interface InAppUpdateInstallState {
 }
 
 /**
- * Streams a GitHub Release APK directly inside the app with live byte-level progress and triggers
- * the native Android Package Installer via [FileProvider] with zero browser redirects.
+ * Streams a release APK directly inside the app with live byte-level progress and triggers
+ * installation using Android's modern [PackageInstaller] Session API (with an automatic
+ * [FileProvider] fallback for older/custom OEM ROMs).
  */
 object InAppUpdateInstaller {
 
     private const val UPDATE_DIR_NAME = "app_updates"
     private const val MAX_REDIRECTS = 6
     private const val PROGRESS_EMIT_INTERVAL_MS = 100L
-    private const val STREAM_BUFFER_SIZE = 16 * 1024
+    private const val STREAM_BUFFER_SIZE = 64 * 1024
+
+    private tailrec fun Context.findActivity(): Activity? = when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
+    }
 
     fun isApkZipMagicHeader(bytes: ByteArray, length: Int = bytes.size): Boolean {
         if (length < 4) return false
@@ -91,26 +105,111 @@ object InAppUpdateInstaller {
     fun openUnknownSourcesSettings(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         return try {
+            val activity = context.findActivity()
             val intent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${context.packageName}")
             ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (activity == null) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             }
-            context.startActivity(intent)
+            (activity ?: context).startActivity(intent)
             true
         } catch (_: Exception) {
             false
         }
     }
 
+    /**
+     * Stages the downloaded APK directly into Android's native [PackageInstaller.Session] on a
+     * background thread and commits it to [UpdateInstallResultReceiver]. This is faster and far
+     * more reliable on MIUI/HyperOS/OneUI/Android 11–16 than `ACTION_VIEW` FileProvider intents,
+     * and returns concrete failure diagnostics if the OS rejects the package.
+     */
+    suspend fun installViaPackageInstallerSession(
+        context: Context,
+        apkFile: File
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            return@withContext Result.failure(IllegalStateException("Downloaded APK file is missing or empty."))
+        }
+        val appContext = context.applicationContext
+        val packageInstaller = appContext.packageManager.packageInstaller
+        var session: PackageInstaller.Session? = null
+        var sessionId = -1
+        try {
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setSize(apkFile.length())
+                setAppPackageName(appContext.packageName)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
+            }
+            sessionId = packageInstaller.createSession(params)
+            session = packageInstaller.openSession(sessionId)
+
+            FileInputStream(apkFile).use { input ->
+                session.openWrite("billpulse_update.apk", 0, apkFile.length()).use { output ->
+                    val buffer = ByteArray(STREAM_BUFFER_SIZE)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        if (read > 0) {
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                    session.fsync(output)
+                }
+            }
+
+            val callbackIntent = Intent(appContext, UpdateInstallResultReceiver::class.java)
+            val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pendingIntent = PendingIntent.getBroadcast(
+                appContext,
+                sessionId,
+                callbackIntent,
+                pendingFlags
+            )
+            session.commit(pendingIntent.intentSender)
+            session.close()
+            session = null
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            runCatching { session?.abandon() }
+            runCatching { session?.close() }
+            if (sessionId >= 0) {
+                runCatching { packageInstaller.abandonSession(sessionId) }
+            }
+            throw e
+        } catch (e: Exception) {
+            runCatching { session?.abandon() }
+            runCatching { session?.close() }
+            if (sessionId >= 0) {
+                runCatching { packageInstaller.abandonSession(sessionId) }
+            }
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Fallback native APK installer via [FileProvider] + explicit URI permission grant to resolved
+     * package installer activities, launched from the foreground [Activity] context when available.
+     */
     fun launchApkInstall(context: Context, apkFile: File): Result<Unit> {
         if (!apkFile.exists() || apkFile.length() <= 0L) {
             return Result.failure(IllegalStateException("Downloaded APK file is missing or empty."))
         }
         return try {
+            val activity = context.findActivity()
+            val launchContext = activity ?: context
             val uri = FileProvider.getUriForFile(
-                context,
+                context.applicationContext,
                 "${context.packageName}.fileprovider",
                 apkFile
             )
@@ -118,19 +217,42 @@ object InAppUpdateInstaller {
                 setDataAndType(uri, "application/vnd.android.package-archive")
                 clipData = ClipData.newRawUri("BillPulse Update APK", uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (activity == null) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            // Explicitly grant URI read permission to every matching installer package (required on MIUI/HyperOS)
+            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.queryIntentActivities(
+                    installIntent,
+                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.queryIntentActivities(installIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            }
+            resolved.forEach { info ->
+                runCatching {
+                    context.grantUriPermission(
+                        info.activityInfo.packageName,
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
             }
             try {
-                context.startActivity(installIntent)
+                launchContext.startActivity(installIntent)
             } catch (_: ActivityNotFoundException) {
                 @Suppress("DEPRECATION")
                 val fallbackIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
                     data = uri
                     clipData = ClipData.newRawUri("BillPulse Update APK", uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (activity == null) {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
                 }
-                context.startActivity(fallbackIntent)
+                launchContext.startActivity(fallbackIntent)
             }
             Result.success(Unit)
         } catch (e: Exception) {
@@ -161,8 +283,8 @@ object InAppUpdateInstaller {
             }
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 15_000
-                readTimeout = 30_000
+                connectTimeout = 12_000
+                readTimeout = 25_000
                 instanceFollowRedirects = false
                 setRequestProperty("Accept", "*/*")
                 setRequestProperty("User-Agent", "BillPulse-Android/${BuildConfig.VERSION_NAME}")
@@ -184,33 +306,44 @@ object InAppUpdateInstaller {
     }
 
     /**
-     * Resolves the direct `.apk` asset URL and downloads it straight into app cache with live
-     * progress callbacks. Verifies HTTPS and APK ZIP magic bytes so HTML pages are never installed.
+     * Resolves the direct `.apk` asset URL and downloads it straight into persistent internal app
+     * files (`filesDir/app_updates`) with live progress callbacks dispatched safely on Main thread.
+     * Verifies HTTPS and APK ZIP magic bytes so HTML pages are never installed.
      */
     suspend fun downloadApkLive(
         context: Context,
         report: AppUpdateReport,
         onState: (InAppUpdateInstallState) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
+        suspend fun emitState(state: InAppUpdateInstallState) {
+            withContext(Dispatchers.Main.immediate) {
+                onState(state)
+            }
+        }
+
         var partFile: File? = null
         var conn: HttpURLConnection? = null
         try {
-            onState(InAppUpdateInstallState.Preparing("Finding latest APK package..."))
+            emitState(InAppUpdateInstallState.Preparing("Finding latest APK package..."))
             val directApkUrl = AppUpdateChecker.resolveDirectApkUrl(report)
             if (directApkUrl.isNullOrBlank()) {
                 return@withContext Result.failure(
                     IllegalStateException(
-                        "Direct APK file was not found in this release yet. Wait a moment for the GitHub release build to attach the APK, then retry."
+                        "Update package is not ready yet. Please wait a moment and retry."
                     )
                 )
             }
 
             currentCoroutineContext().ensureActive()
-            onState(InAppUpdateInstallState.Preparing("Connecting to release server..."))
+            emitState(InAppUpdateInstallState.Preparing("Connecting to release server..."))
 
-            val updatesDir = File(context.cacheDir, UPDATE_DIR_NAME).apply { mkdirs() }
-            // Clean previous cached update APKs before writing the new one
+            // Store in persistent filesDir so Android/MIUI cache cleaners cannot delete APK mid-install
+            val updatesDir = File(context.applicationContext.filesDir, UPDATE_DIR_NAME).apply { mkdirs() }
             updatesDir.listFiles()?.forEach { old ->
+                runCatching { old.delete() }
+            }
+            // Also clean any legacy cacheDir update files
+            File(context.applicationContext.cacheDir, UPDATE_DIR_NAME).listFiles()?.forEach { old ->
                 runCatching { old.delete() }
             }
 
@@ -241,7 +374,7 @@ object InAppUpdateInstaller {
             var verifiedHeader = false
             var lastEmitMs = 0L
 
-            onState(
+            emitState(
                 InAppUpdateInstallState.Downloading(
                     downloadedBytes = 0L,
                     totalBytes = totalBytes,
@@ -250,7 +383,7 @@ object InAppUpdateInstaller {
             )
 
             conn.inputStream.use { input ->
-                FileOutputStream(tempPart).use { output ->
+                BufferedOutputStream(FileOutputStream(tempPart), STREAM_BUFFER_SIZE).use { output ->
                     val buffer = ByteArray(STREAM_BUFFER_SIZE)
                     val headerBuf = ByteArray(4)
                     var headerRead = 0
@@ -282,7 +415,7 @@ object InAppUpdateInstaller {
                             val fraction = if (totalBytes > 0L) {
                                 (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
                             } else null
-                            onState(
+                            emitState(
                                 InAppUpdateInstallState.Downloading(
                                     downloadedBytes = downloadedBytes,
                                     totalBytes = totalBytes,
@@ -310,7 +443,7 @@ object InAppUpdateInstaller {
                 tempPart.delete()
             }
 
-            onState(
+            emitState(
                 InAppUpdateInstallState.ReadyToInstall(
                     apkFile = targetApk,
                     totalBytes = downloadedBytes

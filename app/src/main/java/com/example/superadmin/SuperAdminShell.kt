@@ -113,7 +113,7 @@ fun SuperAdminShell(
     val updateController = rememberAppUpdateController(
         repository = repository,
         appConfig = appConfig,
-        autoPromptOnStartup = false
+        autoPromptOnStartup = true
     )
 
     if (updateController.showDetailsDialog) {

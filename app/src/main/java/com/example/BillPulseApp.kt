@@ -462,7 +462,7 @@ private fun AdminShell(
     val updateController = rememberAppUpdateController(
         repository = repository,
         appConfig = appConfig,
-        autoPromptOnStartup = false
+        autoPromptOnStartup = true
     )
 
     LaunchedEffect(appConfig) {
@@ -830,7 +830,7 @@ private fun WorkerShell(
     val updateController = rememberAppUpdateController(
         repository = repository,
         appConfig = appConfig,
-        autoPromptOnStartup = false
+        autoPromptOnStartup = true
     )
 
     LaunchedEffect(appConfig) {

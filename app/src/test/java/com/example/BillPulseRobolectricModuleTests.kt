@@ -1025,6 +1025,8 @@ class BillPulseRobolectricModuleTests {
 
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("settings_app_update_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("GitHub Repo").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Source & Checked").assertDoesNotExist()
         composeTestRule.onNodeWithTag("check_app_update_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         assertEquals(1, checkClicked)
@@ -1144,7 +1146,7 @@ class BillPulseRobolectricModuleTests {
                 latestVersionCode = 4,
                 latestVersionName = "1.0.4",
                 minimumVersionCode = 1,
-                releaseNotes = "Added instant update checker for every role.",
+                releaseNotes = "Added instant update checker for every role.\n**Full Changelog**: https://github.com/example/billpulse/compare/v1.0.3...v1.0.4",
                 releaseUrl = "https://github.com/example/billpulse/releases/v1.0.4"
             )
         )
@@ -1162,6 +1164,7 @@ class BillPulseRobolectricModuleTests {
 
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("update_details_dialog_title").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Source").assertDoesNotExist()
         composeTestRule.onNodeWithText("Added instant update checker for every role.").assertIsDisplayed()
         composeTestRule.onNodeWithTag("dialog_open_update_button").assertIsDisplayed()
     }

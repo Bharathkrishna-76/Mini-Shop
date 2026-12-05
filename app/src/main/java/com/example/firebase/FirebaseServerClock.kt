@@ -44,6 +44,21 @@ object FirebaseServerClock {
     val clockSkewMillis: Long
         get() = _state.value.clockSkewMillis
 
+    /**
+     * Returns true when the server clock was already anchored in this process within [maxAgeMillis]
+     * using monotonic uptime ([SystemClock.elapsedRealtime]), so repeated checks avoid redundant
+     * Firestore round-trips while remaining immune to device wall-clock tampering.
+     */
+    fun isSyncFresh(
+        maxAgeMillis: Long = PERIODIC_RESYNC_INTERVAL_MILLIS,
+        elapsedRealtimeMillis: Long = safeElapsedRealtimeMillis()
+    ): Boolean {
+        val snapshot = _state.value
+        if (!snapshot.isSynced || snapshot.lastServerAnchorMillis <= 0L) return false
+        val age = elapsedRealtimeMillis - snapshot.lastElapsedRealtimeAnchorMillis
+        return age in 0L..maxAgeMillis
+    }
+
     internal fun safeElapsedRealtimeMillis(): Long {
         return try {
             SystemClock.elapsedRealtime()

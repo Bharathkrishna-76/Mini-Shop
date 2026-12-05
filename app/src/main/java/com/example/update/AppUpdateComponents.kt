@@ -1,6 +1,10 @@
 package com.example.update
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -117,9 +121,16 @@ class InAppUpdateSession(
     fun openPermissionSettings() = triggerOpenPermission()
 }
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 /**
  * Manages live in-app APK streaming download, byte-level progress, Android 8+ unknown-sources
- * permission handoff, and automatic native Package Installer launch upon returning from Settings.
+ * permission handoff, and fast native [android.content.pm.PackageInstaller] session installation
+ * (with automatic [androidx.core.content.FileProvider] fallback and concrete OS error feedback).
  */
 @Composable
 fun rememberInAppUpdateSession(
@@ -129,23 +140,14 @@ fun rememberInAppUpdateSession(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var downloadJob by remember { mutableStateOf<Job?>(null) }
+    var installJob by remember { mutableStateOf<Job?>(null) }
+    var lastDownloadedApk by remember { mutableStateOf<File?>(null) }
     var latestReportRef by remember { mutableStateOf(report) }
     latestReportRef = report
 
     lateinit var session: InAppUpdateSession
 
-    fun triggerNativeInstall(apkFile: File) {
-        if (!apkFile.exists() || apkFile.length() <= 0L) {
-            session.state = InAppUpdateInstallState.Error(
-                message = "Downloaded update file was cleared. Tap Retry to download again."
-            )
-            return
-        }
-        if (!InAppUpdateInstaller.canRequestPackageInstalls(context)) {
-            session.state = InAppUpdateInstallState.PermissionRequired(apkFile = apkFile)
-            return
-        }
-        session.state = InAppUpdateInstallState.LaunchingInstaller(apkFile = apkFile)
+    fun launchFallbackIntentInstaller(apkFile: File) {
         val result = InAppUpdateInstaller.launchApkInstall(context, apkFile)
         result.fold(
             onSuccess = {
@@ -160,6 +162,40 @@ fun rememberInAppUpdateSession(
                 )
             }
         )
+    }
+
+    fun triggerNativeInstall(apkFile: File) {
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            session.state = InAppUpdateInstallState.Error(
+                message = "Downloaded update file was cleared. Tap Retry to download again."
+            )
+            return
+        }
+        if (!InAppUpdateInstaller.canRequestPackageInstalls(context)) {
+            session.state = InAppUpdateInstallState.PermissionRequired(apkFile = apkFile)
+            return
+        }
+        lastDownloadedApk = apkFile
+        installJob?.cancel()
+        session.state = InAppUpdateInstallState.LaunchingInstaller(apkFile = apkFile)
+        installJob = scope.launch {
+            try {
+                val sessionResult = InAppUpdateInstaller.installViaPackageInstallerSession(context, apkFile)
+                if (sessionResult.isFailure) {
+                    launchFallbackIntentInstaller(apkFile)
+                    return@launch
+                }
+                // Guard against custom OEM ROMs that silently drop PackageInstaller broadcasts
+                delay(10_000L)
+                if (session.state is InAppUpdateInstallState.LaunchingInstaller) {
+                    launchFallbackIntentInstaller(apkFile)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                launchFallbackIntentInstaller(apkFile)
+            }
+        }
     }
 
     fun startDownload() {
@@ -184,6 +220,7 @@ fun rememberInAppUpdateSession(
                 )
                 result.fold(
                     onSuccess = { apkFile ->
+                        lastDownloadedApk = apkFile
                         triggerNativeInstall(apkFile)
                     },
                     onFailure = { err ->
@@ -205,6 +242,8 @@ fun rememberInAppUpdateSession(
             triggerCancel = {
                 downloadJob?.cancel()
                 downloadJob = null
+                installJob?.cancel()
+                installJob = null
                 session.state = InAppUpdateInstallState.Idle
             },
             triggerInstallNow = {
@@ -212,7 +251,7 @@ fun rememberInAppUpdateSession(
                     is InAppUpdateInstallState.ReadyToInstall -> st.apkFile
                     is InAppUpdateInstallState.PermissionRequired -> st.apkFile
                     is InAppUpdateInstallState.LaunchingInstaller -> st.apkFile
-                    else -> null
+                    else -> lastDownloadedApk?.takeIf { it.exists() && it.length() > 0L }
                 }
                 if (apkFile != null) {
                     triggerNativeInstall(apkFile)
@@ -229,6 +268,68 @@ fun rememberInAppUpdateSession(
                 }
             }
         )
+    }
+
+    // Receive Android PackageInstaller session callbacks so the OS install confirmation prompt
+    // launches directly from the foreground Activity and real install errors are surfaced immediately.
+    LaunchedEffect(Unit) {
+        UpdateInstallResultReceiver.events.collect { event ->
+            val currentApk = when (val st = session.state) {
+                is InAppUpdateInstallState.LaunchingInstaller -> st.apkFile
+                is InAppUpdateInstallState.ReadyToInstall -> st.apkFile
+                else -> lastDownloadedApk
+            }
+            when (event) {
+                is PackageInstallEvent.ConfirmNeeded -> {
+                    installJob?.cancel()
+                    val activity = context.findActivity()
+                    val launched = runCatching {
+                        val confirm = event.confirmIntent
+                        if (activity != null) {
+                            activity.startActivity(confirm)
+                        } else {
+                            confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(confirm)
+                        }
+                    }.isSuccess
+                    if (launched) {
+                        if (currentApk != null && currentApk.exists()) {
+                            session.state = InAppUpdateInstallState.ReadyToInstall(
+                                apkFile = currentApk,
+                                totalBytes = currentApk.length()
+                            )
+                        } else {
+                            session.state = InAppUpdateInstallState.Idle
+                        }
+                    } else if (currentApk != null && currentApk.exists()) {
+                        launchFallbackIntentInstaller(currentApk)
+                    } else {
+                        session.state = InAppUpdateInstallState.Error(
+                            message = "Unable to display Android installation dialog. Tap Retry Update."
+                        )
+                    }
+                }
+                PackageInstallEvent.Success -> {
+                    installJob?.cancel()
+                    session.state = InAppUpdateInstallState.Idle
+                }
+                is PackageInstallEvent.Aborted -> {
+                    installJob?.cancel()
+                    if (currentApk != null && currentApk.exists()) {
+                        session.state = InAppUpdateInstallState.ReadyToInstall(
+                            apkFile = currentApk,
+                            totalBytes = currentApk.length()
+                        )
+                    } else {
+                        session.state = InAppUpdateInstallState.Error(message = event.message)
+                    }
+                }
+                is PackageInstallEvent.Failed -> {
+                    installJob?.cancel()
+                    session.state = InAppUpdateInstallState.Error(message = event.message)
+                }
+            }
+        }
     }
 
     // Reset download state if a newer release tag arrives
@@ -471,7 +572,7 @@ private fun InAppUpdateProgressBlock(
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                     Text(
-                        text = "Opening Android installer...",
+                        text = "Preparing Android installer...",
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium)
                     )
                 }
@@ -725,9 +826,6 @@ fun AppUpdateSettingsSection(
         MaterialTheme.colorScheme.primary,
         MaterialTheme.colorScheme.error
     )
-    val timeText = remember(report.checkedAtEpochMillis) {
-        SimpleDateFormat("MMM dd, HH:mm", Locale.US).format(Date(report.checkedAtEpochMillis))
-    }
     val hasInstallableUpdate = !report.downloadUrl.isNullOrBlank() &&
         (report.severity == AppUpdateSeverity.UPDATE_AVAILABLE || report.severity == AppUpdateSeverity.REQUIRED_UPDATE)
 
@@ -776,33 +874,34 @@ fun AppUpdateSettingsSection(
                 value = "v${report.installedVersionName} (Build ${report.installedVersionCode})"
             )
             UpdateMetaRow(
-                label = "Latest Release",
-                value = buildString {
-                    val vName = report.latestVersionName
-                    val vCode = report.latestVersionCode
-                    if (!vName.isNullOrBlank()) append(vName)
-                    if (vCode != null) {
-                        if (isNotEmpty()) append(" ")
-                        append("(Build $vCode)")
-                    }
-                    if (isEmpty()) append("Not published yet")
-                }
-            )
-            UpdateMetaRow(
-                label = "GitHub Repo",
-                value = report.checkedRepoSlug.ifBlank { "Not linked" }
-            )
-            UpdateMetaRow(
-                label = "Source & Checked",
-                value = "${report.sourceLabel} • $timeText"
+                label = "Latest Version",
+                value = formatLatestVersionAndBuild(report)
             )
 
-            if (report.releaseNotes.isNotBlank()) {
-                Text(
-                    text = "Release Notes: ${report.releaseNotes}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            val cleanedNotes = remember(
+                report.releaseNotes,
+                report.installedVersionName,
+                report.latestVersionName
+            ) {
+                formatCleanReleaseNotes(
+                    rawNotes = report.releaseNotes,
+                    fromVersion = report.installedVersionName,
+                    toVersion = report.latestVersionName
                 )
+            }
+            if (cleanedNotes.isNotBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "What's Changed",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = cleanedNotes,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             InAppUpdateProgressBlock(
@@ -927,39 +1026,33 @@ fun AppUpdateDetailsDialog(
                 )
                 UpdateMetaRow(
                     label = "Latest",
-                    value = buildString {
-                        val vName = report.latestVersionName
-                        val vCode = report.latestVersionCode
-                        if (!vName.isNullOrBlank()) append(vName)
-                        if (vCode != null) {
-                            if (isNotEmpty()) append(" ")
-                            append("(Build $vCode)")
-                        }
-                        if (isEmpty()) append("No release published")
-                    }
+                    value = formatLatestVersionAndBuild(report)
                 )
-                if (report.minimumVersionCode > 0) {
+                if (report.minimumVersionCode > 0 && isMandatory) {
                     UpdateMetaRow(
                         label = "Min Build",
                         value = "Build ${report.minimumVersionCode}"
                     )
                 }
-                UpdateMetaRow(
-                    label = "Source",
-                    value = if (report.checkedRepoSlug.isNotBlank() && !report.sourceLabel.contains(report.checkedRepoSlug)) {
-                        "${report.sourceLabel} (${report.checkedRepoSlug})"
-                    } else {
-                        report.sourceLabel
-                    }
-                )
-                if (report.releaseNotes.isNotBlank()) {
+                val cleanedNotes = remember(
+                    report.releaseNotes,
+                    report.installedVersionName,
+                    report.latestVersionName
+                ) {
+                    formatCleanReleaseNotes(
+                        rawNotes = report.releaseNotes,
+                        fromVersion = report.installedVersionName,
+                        toVersion = report.latestVersionName
+                    )
+                }
+                if (cleanedNotes.isNotBlank()) {
                     Text(
-                        text = "What's New",
+                        text = "What's Changed",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = report.releaseNotes,
+                        text = cleanedNotes,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1074,6 +1167,70 @@ private fun UpdateMetaRow(label: String, value: String) {
     }
 }
 
+internal fun formatLatestVersionAndBuild(report: AppUpdateReport): String {
+    val rawName = report.latestVersionName?.trim().orEmpty()
+    val formattedName = when {
+        rawName.isBlank() -> ""
+        rawName.startsWith("v", ignoreCase = true) -> rawName
+        else -> "v$rawName"
+    }
+    val vCode = report.latestVersionCode?.takeIf { it > 0 }
+        ?: report.latestVersionName?.let { AppUpdateChecker.deriveVersionCodeFromTag(it) }
+    return buildString {
+        if (formattedName.isNotBlank()) append(formattedName)
+        if (vCode != null) {
+            if (isNotEmpty()) append(" ")
+            append("(Build $vCode)")
+        }
+    }.ifBlank { "Not published yet" }
+}
+
+internal fun formatCleanReleaseNotes(
+    rawNotes: String,
+    fromVersion: String? = null,
+    toVersion: String? = null
+): String {
+    val byAuthorUrlRegex = Regex("""\s+by\s+@\S+\s+in\s+https?://\S+""", RegexOption.IGNORE_CASE)
+    val inlineUrlRegex = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+    val cleanedLines = rawNotes
+        .replace("\r\n", "\n")
+        .lines()
+        .map { it.trim() }
+        .filter { line ->
+            line.isNotBlank() &&
+                !line.startsWith("#") &&
+                !line.startsWith("**Full Changelog**", ignoreCase = true) &&
+                !line.startsWith("Full Changelog:", ignoreCase = true) &&
+                !line.startsWith("New Contributors", ignoreCase = true)
+        }
+        .mapNotNull { line ->
+            val withoutAuthorUrl = line
+                .replace(byAuthorUrlRegex, "")
+                .replace(inlineUrlRegex, "")
+                .replace("**", "")
+                .trim()
+            if (withoutAuthorUrl.isBlank() || withoutAuthorUrl.contains("github.com/", ignoreCase = true)) {
+                null
+            } else if (withoutAuthorUrl.startsWith("- ") || withoutAuthorUrl.startsWith("* ")) {
+                "• " + withoutAuthorUrl.drop(2).trim()
+            } else {
+                withoutAuthorUrl
+            }
+        }
+
+    if (cleanedLines.isNotEmpty()) {
+        return cleanedLines.joinToString("\n").trim()
+    }
+
+    val cleanFrom = fromVersion?.trim()?.removePrefix("v")?.removePrefix("V").orEmpty()
+    val cleanTo = toVersion?.trim()?.removePrefix("v")?.removePrefix("V").orEmpty()
+    return if (cleanFrom.isNotBlank() && cleanTo.isNotBlank() && cleanFrom != cleanTo) {
+        "Changes from v$cleanFrom to v$cleanTo:\n• Includes the latest app fixes and performance improvements."
+    } else {
+        ""
+    }
+}
+
 @Stable
 class AppUpdateController(
     report: AppUpdateReport,
@@ -1103,7 +1260,7 @@ class AppUpdateController(
 fun rememberAppUpdateController(
     repository: BillPulseRepository,
     appConfig: AppConfig,
-    autoPromptOnStartup: Boolean = false
+    autoPromptOnStartup: Boolean = true
 ): AppUpdateController {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current

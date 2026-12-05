@@ -182,7 +182,7 @@ fun AnimatedFingerprintSensor(
         if (stage == BiometricScanStage.SUCCESS) {
             successDrawProgress.snapTo(0f)
             successBurstProgress.snapTo(0f)
-            successBurstProgress.animateTo(1f, animationSpec = tween(520, easing = FastOutSlowInEasing))
+            successBurstProgress.animateTo(1f, animationSpec = tween(320, easing = FastOutSlowInEasing))
         } else {
             successDrawProgress.snapTo(0f)
             successBurstProgress.snapTo(0f)
@@ -190,8 +190,8 @@ fun AnimatedFingerprintSensor(
     }
     LaunchedEffect(stage) {
         if (stage == BiometricScanStage.SUCCESS) {
-            delay(80L)
-            successDrawProgress.animateTo(1f, animationSpec = tween(420, easing = FastOutSlowInEasing))
+            delay(40L)
+            successDrawProgress.animateTo(1f, animationSpec = tween(250, easing = FastOutSlowInEasing))
         }
     }
 
@@ -628,7 +628,7 @@ fun BiometricUnlockScreen(
     LaunchedEffect(scanStage) {
         when (scanStage) {
             BiometricScanStage.SUCCESS -> {
-                delay(680L)
+                delay(340L)
                 onUnlocked()
             }
             BiometricScanStage.ERROR -> {

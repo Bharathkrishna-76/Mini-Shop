@@ -336,9 +336,13 @@ class BillPulseRepository(
      *
      * Never falls back to the local Android device clock so rolling device Date & Time back cannot tamper.
      */
-    suspend fun syncFirebaseServerTimeMillis(): Result<Long> {
+    suspend fun syncFirebaseServerTimeMillis(forceRefresh: Boolean = false): Result<Long> {
         val uid = auth.currentUser?.uid
             ?: return Result.failure(IllegalStateException("Authentication required to sync Firebase Cloud Clock."))
+        if (!forceRefresh && FirebaseServerClock.isSyncFresh()) {
+            FirebaseServerClock.detectLiveWallClockTampering()
+            return Result.success(FirebaseServerClock.nowMillis())
+        }
         val path = "clock_sync/$uid"
         var lastError: Exception? = null
 
@@ -1066,9 +1070,23 @@ class BillPulseRepository(
         )
     }
 
-    suspend fun getWorkspaceOnce(ownerId: String): Workspace? {
+    suspend fun getWorkspaceOnce(ownerId: String, preferCache: Boolean = false): Workspace? {
+        val docRef = db.collection("workspaces").document(ownerId)
+        if (preferCache) {
+            try {
+                val cached = docRef.get(Source.CACHE).await()
+                if (cached.exists()) {
+                    val ws = cached.toObject(Workspace::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    if (ws != null) return ws
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Cache miss — fall back to default server/cache fetch below
+            }
+        }
         return try {
-            val snap = db.collection("workspaces").document(ownerId).get().await()
+            val snap = docRef.get().await()
             if (snap.exists()) {
                 snap.toObject(Workspace::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             } else null
