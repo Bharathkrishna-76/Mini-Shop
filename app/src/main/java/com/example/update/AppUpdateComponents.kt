@@ -1110,7 +1110,7 @@ fun AppUpdateDetailsDialog(
                             onClick = installSession::startLiveUpdate,
                             modifier = Modifier.testTag("dialog_open_update_button")
                         ) {
-                            Text("Update & Install")
+                            Text("Update Now")
                         }
                     } else {
                         Button(
@@ -1137,8 +1137,11 @@ fun AppUpdateDetailsDialog(
                     Text(if (isChecking) "Checking..." else "Re-Check")
                 }
             } else {
-                TextButton(onClick = onDismiss) {
-                    Text("Close")
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("dialog_maybe_later_button")
+                ) {
+                    Text(if (hasInstallableUpdate) "Maybe Later" else "Close")
                 }
             }
         }
@@ -1256,6 +1259,11 @@ class AppUpdateController(
     fun dismissDetails() = closeDialog()
 }
 
+internal object InAppUpdatePromptTracker {
+    @Volatile
+    var dismissedVersionKey: String? = null
+}
+
 @Composable
 fun rememberAppUpdateController(
     repository: BillPulseRepository,
@@ -1269,7 +1277,7 @@ fun rememberAppUpdateController(
     var latestCheckError by remember { mutableStateOf<String?>(null) }
     var lastCheckedMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     var startupPromptedKey by remember { mutableStateOf<String?>(null) }
-    var notificationPermissionRequested by remember { mutableStateOf(false) }
+    var lastQueriedRepoSlug by remember { mutableStateOf<String?>(null) }
     var activeCheckJob by remember { mutableStateOf<Job?>(null) }
     var latestAppConfigRef by remember { mutableStateOf(appConfig) }
     latestAppConfigRef = appConfig
@@ -1284,54 +1292,36 @@ fun rememberAppUpdateController(
 
     lateinit var controller: AppUpdateController
 
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            AppUpdateNotificationHelper.notifyUpdateIfNeeded(
-                context = context,
-                report = controller.report,
-                forceNotify = true
-            )
-        }
-    }
-
-    fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !notificationPermissionRequested &&
-            !AppUpdateNotificationHelper.hasNotificationPermission(context)
-        ) {
-            notificationPermissionRequested = true
-            try {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            } catch (_: Throwable) {
-                // Safe no-op in non-activity test hosts
-            }
-        }
-    }
-
-    fun maybeNotifyAndPrompt(evaluated: AppUpdateReport, forceOsNotify: Boolean = false) {
+    fun maybeNotifyAndPrompt(
+        evaluated: AppUpdateReport,
+        forceOsNotify: Boolean = false,
+        ignoreSessionDismissal: Boolean = false
+    ) {
         val isUpdate = evaluated.severity == AppUpdateSeverity.UPDATE_AVAILABLE ||
             evaluated.severity == AppUpdateSeverity.REQUIRED_UPDATE
         if (!isUpdate) return
 
-        // Always deliver a real Android system notification when a new release is detected
+        val key = AppUpdateNotificationHelper.versionKey(evaluated)
+        val isMandatory = evaluated.severity == AppUpdateSeverity.REQUIRED_UPDATE
+
+        // Show in-app popup notification ("Update Now" / "Maybe Later") first without
+        // colliding with OS runtime permission dialogs on Android 13-16.
+        if (autoPromptOnStartup || ignoreSessionDismissal) {
+            val alreadyDismissed = !isMandatory && !ignoreSessionDismissal &&
+                InAppUpdatePromptTracker.dismissedVersionKey == key
+            if (!alreadyDismissed && (ignoreSessionDismissal || startupPromptedKey != key)) {
+                startupPromptedKey = key
+                controller.showDetailsDialog = true
+            }
+        }
+
+        // Also deliver a native Android notification when notification permission is granted
         if (AppUpdateNotificationHelper.hasNotificationPermission(context)) {
             AppUpdateNotificationHelper.notifyUpdateIfNeeded(
                 context = context,
                 report = evaluated,
                 forceNotify = forceOsNotify
             )
-        } else {
-            requestNotificationPermissionIfNeeded()
-        }
-
-        if (autoPromptOnStartup) {
-            val key = AppUpdateNotificationHelper.versionKey(evaluated)
-            if (startupPromptedKey != key) {
-                startupPromptedKey = key
-                controller.showDetailsDialog = true
-            }
         }
     }
 
@@ -1339,7 +1329,8 @@ fun rememberAppUpdateController(
         showModalAfter: Boolean = false,
         allowStartupPrompt: Boolean = false,
         forceOsNotify: Boolean = false,
-        restartIfRunning: Boolean = false
+        restartIfRunning: Boolean = false,
+        ignoreSessionDismissal: Boolean = false
     ) {
         if (activeCheckJob?.isActive == true) {
             if (!restartIfRunning) return
@@ -1357,14 +1348,14 @@ fun rememberAppUpdateController(
                 var errMsg: String? = null
 
                 val repoSlug = AppUpdateChecker.resolveEffectiveGitHubRepo(effectiveCfg)
+                lastQueriedRepoSlug = repoSlug
                 if (repoSlug.isNotBlank()) {
                     val ghResult = AppUpdateChecker.fetchLatestGitHubRelease(repoSlug)
                     ghResult.fold(
                         onSuccess = { snap -> ghRelease = snap },
                         onFailure = { err ->
-                            // Only surface GitHub error if Firestore Cloud Release Config also has no version info
                             if (effectiveCfg.latestVersionCode <= 0 && effectiveCfg.latestVersionName.isBlank()) {
-                                errMsg = err.localizedMessage ?: "Failed to query GitHub release."
+                                errMsg = err.localizedMessage ?: "Unable to check for app updates."
                             }
                         }
                     )
@@ -1387,8 +1378,12 @@ fun rememberAppUpdateController(
                 )
                 controller.report = evaluated
                 controller.isChecking = false
-                if (allowStartupPrompt || forceOsNotify) {
-                    maybeNotifyAndPrompt(evaluated, forceOsNotify = forceOsNotify)
+                if (allowStartupPrompt || forceOsNotify || ignoreSessionDismissal) {
+                    maybeNotifyAndPrompt(
+                        evaluated = evaluated,
+                        forceOsNotify = forceOsNotify,
+                        ignoreSessionDismissal = ignoreSessionDismissal
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1404,11 +1399,13 @@ fun rememberAppUpdateController(
         AppUpdateController(
             report = initialReport,
             triggerCheck = {
+                InAppUpdatePromptTracker.dismissedVersionKey = null
                 runCheck(
                     showModalAfter = false,
                     allowStartupPrompt = true,
                     forceOsNotify = true,
-                    restartIfRunning = true
+                    restartIfRunning = true,
+                    ignoreSessionDismissal = true
                 )
             },
             openDialog = { autoStart ->
@@ -1424,20 +1421,27 @@ fun rememberAppUpdateController(
                 }
             },
             closeDialog = {
+                val rep = controller.report
+                if (rep.severity == AppUpdateSeverity.UPDATE_AVAILABLE) {
+                    InAppUpdatePromptTracker.dismissedVersionKey = AppUpdateNotificationHelper.versionKey(rep)
+                }
                 controller.autoStartInstallInDialog = false
                 controller.showDetailsDialog = false
             }
         )
     }
 
-    // Create update notification channel eagerly, auto-sync build repo & clean stale manual release for Super Admin, & run silent background check so Settings is always up to date
+    // Eagerly clean any leftover APK from a completed upgrade, ensure notification channel, & check for updates
     LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            InAppUpdateInstaller.cleanupDownloadedApks(context)
+        }
         AppUpdateNotificationHelper.ensureChannel(context)
         repository.syncAutomaticUpdateConfig(AppUpdateChecker.defaultGitHubRepo())
-        runCheck(showModalAfter = false, allowStartupPrompt = autoPromptOnStartup, restartIfRunning = true)
+        runCheck(showModalAfter = false, allowStartupPrompt = autoPromptOnStartup, restartIfRunning = false)
     }
 
-    // Periodic foreground check (every 10 minutes) so Settings stays fresh with newly published GitHub Releases
+    // Periodic foreground check (every 10 minutes)
     LaunchedEffect(Unit) {
         while (true) {
             delay(10 * 60 * 1000L)
@@ -1470,14 +1474,14 @@ fun rememberAppUpdateController(
         }
     }
 
-    // Re-query GitHub immediately whenever repoSlug or releaseUrl becomes available/changes from Firestore
+    // Only re-query if repoSlug actually changed from what we already queried (prevents cancelling initial check!)
     LaunchedEffect(appConfig.githubRepo, appConfig.releaseUrl) {
         val repoSlug = AppUpdateChecker.resolveEffectiveGitHubRepo(appConfig)
-        if (repoSlug.isNotBlank()) {
+        if (repoSlug.isNotBlank() && repoSlug != lastQueriedRepoSlug) {
             runCheck(
                 showModalAfter = false,
                 allowStartupPrompt = autoPromptOnStartup,
-                restartIfRunning = true
+                restartIfRunning = false
             )
         }
     }

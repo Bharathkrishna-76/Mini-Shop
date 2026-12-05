@@ -215,8 +215,9 @@ fun ProfileScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text("Security & Credentials", style = MaterialTheme.typography.titleMedium)
-                            if (!permissionMsg.isNullOrBlank()) {
-                                Text(permissionMsg!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            val permError = permissionMsg
+                            if (!permError.isNullOrBlank()) {
+                                Text(permError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                             }
                             Button(
                                 onClick = {

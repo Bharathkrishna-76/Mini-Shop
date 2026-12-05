@@ -209,6 +209,10 @@ class AuthViewModel(
         evaluateCurrentUser(auth.currentUser, forceResolve = true)
     }
 
+    fun onBiometricSettingChanged(biometricEnabled: Boolean) {
+        requireBiometric = biometricEnabled
+    }
+
     fun onAuthStateUpdated(user: FirebaseUser?, biometricEnabled: Boolean) {
         requireBiometric = biometricEnabled
         if (!splashFinished) {
@@ -231,20 +235,21 @@ class AuthViewModel(
             _routeState.value = AuthRouteState.Unauthenticated
             return
         }
-        if (requireBiometric && !_biometricPassed.value) {
+        val current = _routeState.value
+        val alreadyInActiveSession = activeResolvedUid == user.uid &&
+            (current is AuthRouteState.SuperAdminReady ||
+                current is AuthRouteState.AdminReady ||
+                current is AuthRouteState.WorkerReady ||
+                current is AuthRouteState.WorkerFirstLoginPhoto)
+        if (!alreadyInActiveSession && requireBiometric && !_biometricPassed.value) {
             resolveJob?.cancel()
             activeResolvedUid = null
             _routeState.value = AuthRouteState.BiometricGate(user)
             startPrefetchIfNeeded(user)
             return
         }
-        val current = _routeState.value
-        val alreadyResolvedForUser = activeResolvedUid == user.uid &&
-            (current is AuthRouteState.SuperAdminReady ||
-                current is AuthRouteState.AdminReady ||
-                current is AuthRouteState.WorkerReady ||
-                current is AuthRouteState.WorkerFirstLoginPhoto ||
-                current is AuthRouteState.ResolvingRole)
+        val alreadyResolvedForUser = alreadyInActiveSession ||
+            (activeResolvedUid == user.uid && current is AuthRouteState.ResolvingRole)
         if (forceResolve || !alreadyResolvedForUser) {
             resolveUserRole(user, allowPrefetch = true)
         }
@@ -287,6 +292,13 @@ class AuthViewModel(
                 val outcome = reusablePrefetch?.await() ?: computeRoleResolution(user)
                 when (outcome) {
                     is RoleResolutionOutcome.Route -> {
+                        if (outcome.state is AuthRouteState.SuperAdminReady ||
+                            outcome.state is AuthRouteState.AdminReady ||
+                            outcome.state is AuthRouteState.WorkerReady ||
+                            outcome.state is AuthRouteState.WorkerFirstLoginPhoto
+                        ) {
+                            _biometricPassed.value = true
+                        }
                         _routeState.value = outcome.state
                         outcome.postReadyTask?.let { backgroundTask ->
                             viewModelScope.launch {

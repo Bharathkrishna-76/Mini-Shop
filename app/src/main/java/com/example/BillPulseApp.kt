@@ -61,6 +61,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -166,7 +167,11 @@ fun BillPulseApp() {
     val authLoading by authViewModel.authLoading.collectAsStateWithLifecycle()
     val authError by authViewModel.authError.collectAsStateWithLifecycle()
 
-    LaunchedEffect(auth, settings.biometricEnabled) {
+    LaunchedEffect(settings.biometricEnabled) {
+        authViewModel.onBiometricSettingChanged(settings.biometricEnabled)
+    }
+
+    LaunchedEffect(auth) {
         auth.authStateFlow().collect { user ->
             authViewModel.onAuthStateUpdated(user, settings.biometricEnabled)
         }
@@ -185,14 +190,16 @@ fun BillPulseApp() {
     LaunchedEffect(sessionUid) {
         if (sessionUid != null) {
             // Immediate server check so remote kill-switch takes effect right away on startup
-            repository.fetchAppConfigFromServer().getOrNull()?.let { fresh ->
+            runCatching { repository.fetchAppConfigFromServer().getOrNull() }.getOrNull()?.let { fresh ->
                 latestAppConfig = fresh
                 authViewModel.checkGlobalKillSwitch(fresh, authViewModel.routeState.value)
             }
-            repository.observeAppConfig().collect { config ->
-                latestAppConfig = config
-                authViewModel.checkGlobalKillSwitch(config, authViewModel.routeState.value)
-            }
+            repository.observeAppConfig()
+                .catch { /* keep app running on transient listener errors */ }
+                .collect { config ->
+                    latestAppConfig = config
+                    authViewModel.checkGlobalKillSwitch(config, authViewModel.routeState.value)
+                }
         }
     }
     LaunchedEffect(sessionUid, latestAppConfig, routeState) {
@@ -205,7 +212,7 @@ fun BillPulseApp() {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME && sessionUid != null) {
                 appScope.launch {
-                    repository.fetchAppConfigFromServer().getOrNull()?.let { fresh ->
+                    runCatching { repository.fetchAppConfigFromServer().getOrNull() }.getOrNull()?.let { fresh ->
                         latestAppConfig = fresh
                         authViewModel.checkGlobalKillSwitch(fresh, authViewModel.routeState.value)
                     }
@@ -222,9 +229,11 @@ fun BillPulseApp() {
     LaunchedEffect(blockedWorkspaceOwnerId) {
         val ownerId = blockedWorkspaceOwnerId
         if (!ownerId.isNullOrBlank()) {
-            repository.observeWorkspace(ownerId).collect { ws ->
-                authViewModel.checkWorkspaceKillSwitch(ws, authViewModel.routeState.value)
-            }
+            repository.observeWorkspace(ownerId)
+                .catch { /* prevent uncaught Firestore crash on transient disconnect */ }
+                .collect { ws ->
+                    authViewModel.checkWorkspaceKillSwitch(ws, authViewModel.routeState.value)
+                }
         }
     }
 
@@ -394,12 +403,14 @@ private fun AdminShell(
     LaunchedEffect(adminAccount?.id) {
         val adminId = adminAccount?.id
         if (!adminId.isNullOrBlank()) {
-            repository.observeAdminAccount(adminId).collect { latest ->
-                liveAdminAccount = latest
-                if (latest == null || !latest.isAccessAllowed()) {
-                    onAdminDeactivated()
+            repository.observeAdminAccount(adminId)
+                .catch { /* never crash AdminShell on transient Firestore error */ }
+                .collect { latest ->
+                    liveAdminAccount = latest
+                    if (latest == null || !latest.isAccessAllowed(com.example.firebase.FirebaseServerClock.nowMillis())) {
+                        onAdminDeactivated()
+                    }
                 }
-            }
         }
     }
     LaunchedEffect(liveAdminAccount) {
@@ -861,11 +872,13 @@ private fun WorkerShell(
     // Live check on Admin workspace maintenance kill-switch
     LaunchedEffect(worker.ownerId) {
         if (worker.ownerId.isNotBlank()) {
-            repository.observeWorkspace(worker.ownerId).collect { ws ->
-                if (ws != null && ws.maintenanceMode) {
-                    onWorkspaceMaintenance(ws)
+            repository.observeWorkspace(worker.ownerId)
+                .catch { /* never crash WorkerShell on transient Firestore error */ }
+                .collect { ws ->
+                    if (ws != null && ws.maintenanceMode) {
+                        onWorkspaceMaintenance(ws)
+                    }
                 }
-            }
         }
     }
 

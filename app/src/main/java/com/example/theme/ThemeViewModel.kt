@@ -10,7 +10,7 @@ import kotlinx.coroutines.launch
 class ThemeViewModel(private val prefs: ThemePreferences) : ViewModel() {
     val settings: StateFlow<UserSettingsState> = prefs.settingsFlow.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000L),
+        started = SharingStarted.Eagerly,
         initialValue = UserSettingsState()
     )
 

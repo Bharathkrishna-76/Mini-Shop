@@ -197,7 +197,8 @@ fun NewBillScreen(
     var customItemName by remember { mutableStateOf("") }
     var quantityText by remember { mutableStateOf("1") }
     var unitPriceText by remember(selectedCatalogItem, useCustomEntry) {
-        mutableStateOf(if (!useCustomEntry && selectedCatalogItem != null) selectedCatalogItem!!.price.toString() else "")
+        val initialPrice = if (!useCustomEntry) selectedCatalogItem?.price?.toString().orEmpty() else ""
+        mutableStateOf(initialPrice)
     }
     var discountText by remember { mutableStateOf("0") }
     var paymentMode by remember { mutableStateOf(PaymentMode.UPI) }

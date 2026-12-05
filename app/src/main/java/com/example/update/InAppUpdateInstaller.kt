@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import com.example.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -122,17 +123,81 @@ object InAppUpdateInstaller {
     }
 
     /**
+     * Deletes previously downloaded update APKs from persistent/cache folders once the app starts
+     * cleanly (e.g. right after an upgrade succeeds) so stale files never linger or loop.
+     */
+    fun cleanupDownloadedApks(context: Context) {
+        val appCtx = context.applicationContext
+        listOf(
+            File(appCtx.filesDir, UPDATE_DIR_NAME),
+            File(appCtx.cacheDir, UPDATE_DIR_NAME)
+        ).forEach { dir ->
+            dir.listFiles()?.forEach { file ->
+                runCatching { file.delete() }
+            }
+        }
+    }
+
+    /**
+     * Inspects a downloaded `.apk` using Android's [PackageManager] before invoking the installer
+     * to verify it belongs to BillPulse and actually has a higher `versionCode` than the currently
+     * installed build (preventing silent OS rejection or endless re-download loops).
+     */
+    fun validateDownloadedApkForUpgrade(context: Context, apkFile: File): Result<Unit> {
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            return Result.failure(IllegalStateException("Downloaded APK file is missing or empty."))
+        }
+        val pm = context.applicationContext.packageManager
+        val archiveInfo = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(0L)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+            }
+        } catch (_: Throwable) {
+            null
+        } ?: return Result.failure(
+            IllegalStateException("Downloaded update package is invalid or corrupted. Tap Retry Update.")
+        )
+
+        if (archiveInfo.packageName != context.packageName) {
+            runCatching { apkFile.delete() }
+            return Result.failure(
+                IllegalStateException("Downloaded APK does not match BillPulse's package ID.")
+            )
+        }
+
+        val apkVersionCode = PackageInfoCompat.getLongVersionCode(archiveInfo)
+        val installedCode = BuildConfig.VERSION_CODE.toLong()
+        if (apkVersionCode <= installedCode) {
+            runCatching { apkFile.delete() }
+            val apkVerName = archiveInfo.versionName?.takeIf { it.isNotBlank() } ?: "?"
+            return Result.failure(
+                IllegalStateException(
+                    "Downloaded update (v$apkVerName Build $apkVersionCode) is not newer than installed v${BuildConfig.VERSION_NAME} (Build $installedCode)."
+                )
+            )
+        }
+        return Result.success(Unit)
+    }
+
+    /**
      * Stages the downloaded APK directly into Android's native [PackageInstaller.Session] on a
-     * background thread and commits it to [UpdateInstallResultReceiver]. This is faster and far
-     * more reliable on MIUI/HyperOS/OneUI/Android 11–16 than `ACTION_VIEW` FileProvider intents,
-     * and returns concrete failure diagnostics if the OS rejects the package.
+     * background thread and commits it to [UpdateInstallResultReceiver]. Uses explicit
+     * [PackageInstaller.SessionParams.USER_ACTION_REQUIRED] so Android 12–16 and MIUI/HyperOS
+     * immediately show the native Update confirmation dialog instead of stalling silently.
      */
     suspend fun installViaPackageInstallerSession(
         context: Context,
         apkFile: File
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!apkFile.exists() || apkFile.length() <= 0L) {
-            return@withContext Result.failure(IllegalStateException("Downloaded APK file is missing or empty."))
+        val validation = validateDownloadedApkForUpgrade(context, apkFile)
+        if (validation.isFailure) {
+            return@withContext validation
         }
         val appContext = context.applicationContext
         val packageInstaller = appContext.packageManager.packageInstaller
@@ -143,7 +208,7 @@ object InAppUpdateInstaller {
                 setSize(apkFile.length())
                 setAppPackageName(appContext.packageName)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
                 }
             }
             sessionId = packageInstaller.createSession(params)
@@ -441,6 +506,14 @@ object InAppUpdateInstaller {
             if (!tempPart.renameTo(targetApk)) {
                 tempPart.copyTo(targetApk, overwrite = true)
                 tempPart.delete()
+            }
+
+            val apkValidation = validateDownloadedApkForUpgrade(context, targetApk)
+            if (apkValidation.isFailure) {
+                return@withContext Result.failure(
+                    apkValidation.exceptionOrNull()
+                        ?: IllegalStateException("Downloaded APK could not be verified.")
+                )
             }
 
             emitState(

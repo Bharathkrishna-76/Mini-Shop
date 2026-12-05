@@ -75,8 +75,12 @@ object AppUpdateNotificationHelper {
             "BillPulse Update Available: $targetVersion"
         }
         val baseLine = "Installed v${report.installedVersionName} (Build ${report.installedVersionCode}) → New $targetVersion"
-        val notes = report.releaseNotes.trim()
-        val body = if (notes.isNotBlank()) "$baseLine\n$notes" else "$baseLine. Tap to download the latest APK."
+        val notes = formatCleanReleaseNotes(
+            rawNotes = report.releaseNotes,
+            fromVersion = report.installedVersionName,
+            toVersion = report.latestVersionName
+        )
+        val body = if (notes.isNotBlank()) "$baseLine\n$notes" else "$baseLine. Tap to update now."
         return title to body
     }
 
@@ -133,7 +137,7 @@ object AppUpdateNotificationHelper {
 
             builder.addAction(
                 R.drawable.ic_stat_update,
-                "Update Live",
+                "Update Now",
                 pendingIntent
             )
 

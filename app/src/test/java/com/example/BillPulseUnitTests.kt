@@ -526,6 +526,7 @@ class BillPulseUnitTests {
               <entry>
                 <title>BillPulse v1.0.5</title>
                 <link rel="alternate" type="text/html" href="https://github.com/Bharathkrishna-76/BillPulse/releases/tag/v1.0.5"/>
+                <content type="html">&lt;p&gt;Changes from v1.0.3 to v1.0.5:&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Faster APK install&lt;/li&gt;&lt;/ul&gt;</content>
               </entry>
               <entry>
                 <title>BillPulse v1.0.3</title>
@@ -538,6 +539,7 @@ class BillPulseUnitTests {
         org.junit.Assert.assertNotNull(snap)
         assertEquals("v1.0.5", snap!!.tagName)
         assertEquals("https://github.com/Bharathkrishna-76/BillPulse/releases/tag/v1.0.5", snap.htmlUrl)
+        assertTrue(snap.releaseNotes.contains("Faster APK install"))
 
         val evaluated = AppUpdateChecker.evaluateAppUpdateStatus(
             installedVersionCode = 10002,
@@ -583,7 +585,7 @@ class BillPulseUnitTests {
         )
         assertEquals(AppUpdateSeverity.UPDATE_AVAILABLE, withGh.severity)
         assertEquals("v1.0.4", withGh.latestVersionName)
-        assertEquals("GitHub Releases", withGh.sourceLabel)
+        assertEquals("App Updates", withGh.sourceLabel)
         assertEquals(
             "https://github.com/Bharathkrishna-76/BillPulse/releases/download/v1.0.4/BillPulse-v1.0.4-debug.apk",
             withGh.downloadUrl

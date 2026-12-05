@@ -73,6 +73,7 @@ object AppUpdateChecker {
     private val ATOM_ENTRY_REGEX = Regex("<entry\\b[^>]*>(.*?)</entry>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
     private val ATOM_LINK_REGEX = Regex("<link[^>]+href=\"([^\"]+/releases/tag/[^\"]+)\"", RegexOption.IGNORE_CASE)
     private val ATOM_TITLE_REGEX = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val ATOM_CONTENT_REGEX = Regex("<content[^>]*>(.*?)</content>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
     private val EXPANDED_APK_HREF_REGEX = Regex("href=\"([^\"]+/releases/download/[^\"]+\\.apk)\"", RegexOption.IGNORE_CASE)
 
     fun installedVersionCode(): Int = BuildConfig.VERSION_CODE
@@ -162,7 +163,7 @@ object AppUpdateChecker {
                 minimumVersionCode = appConfig.minimumVersionCode.coerceAtLeast(0),
                 releaseNotes = appConfig.releaseNotes.trim(),
                 downloadUrl = appConfig.releaseUrl.trim().takeIf { isValidHttpsUrl(it) },
-                sourceLabel = if (checkedRepoSlug.isNotBlank()) "GitHub ($checkedRepoSlug)" else "Update Check",
+                sourceLabel = "App Updates",
                 checkedAtEpochMillis = checkedAtEpochMillis,
                 statusHeadline = "Unable to check latest update",
                 statusDetail = errorMessage,
@@ -213,10 +214,10 @@ object AppUpdateChecker {
         }
 
         val sourceLabel = when {
-            githubRelease != null -> "GitHub Releases"
+            githubRelease != null -> "App Updates"
             !ignoreStaleManualEntry && (appConfig.latestVersionCode > 0 || appConfig.latestVersionName.isNotBlank() || appConfig.minimumVersionCode > 0) ->
-                "Cloud Release Config"
-            checkedRepoSlug.isNotBlank() -> "GitHub ($checkedRepoSlug)"
+                "App Updates"
+            checkedRepoSlug.isNotBlank() -> "App Updates"
             else -> "Installed Build"
         }
 
@@ -410,6 +411,26 @@ object AppUpdateChecker {
                 ?.ifBlank { decodedTag }
                 ?: decodedTag
 
+            val rawContent = ATOM_CONTENT_REGEX.find(entryXml)?.groupValues?.getOrNull(1).orEmpty()
+            val parsedAtomNotes = if (rawContent.isNotBlank()) {
+                rawContent
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&amp;", "&")
+                    .replace("&quot;", "\"")
+                    .replace("&#39;", "'")
+                    .replace(Regex("<li[^>]*>", RegexOption.IGNORE_CASE), "\n- ")
+                    .replace(Regex("<br\\s*/?>|</p>|</div>|</li>", RegexOption.IGNORE_CASE), "\n")
+                    .replace(Regex("<[^>]+>"), "")
+                    .lines()
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n")
+                    .take(800)
+            } else {
+                ""
+            }
+
             val htmlUrl = if (isValidHttpsUrl(linkHref)) {
                 linkHref
             } else {
@@ -419,7 +440,7 @@ object AppUpdateChecker {
             val candidate = GitHubReleaseSnapshot(
                 tagName = decodedTag,
                 title = rawTitle,
-                releaseNotes = "",
+                releaseNotes = parsedAtomNotes,
                 htmlUrl = htmlUrl,
                 apkDownloadUrl = null
             )
@@ -606,7 +627,7 @@ object AppUpdateChecker {
                     return@withContext Result.success(null)
                 }
 
-                Result.failure(IllegalStateException("GitHub returned HTTP $listCode for $cleanRepo"))
+                Result.failure(IllegalStateException("Unable to reach update server (HTTP $listCode)."))
             } catch (e: Exception) {
                 // Even if api.github.com threw a transient network error, try public web fallback once
                 val webFallback = fetchLatestViaPublicWeb(cleanRepo)

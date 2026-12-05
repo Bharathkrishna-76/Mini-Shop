@@ -123,13 +123,13 @@ fun LoginScreen(
                 if (evaluated.severity == AppUpdateSeverity.UPDATE_AVAILABLE ||
                     evaluated.severity == AppUpdateSeverity.REQUIRED_UPDATE
                 ) {
+                    val key = AppUpdateNotificationHelper.versionKey(evaluated)
+                    val isMandatory = evaluated.severity == AppUpdateSeverity.REQUIRED_UPDATE
+                    if (isMandatory || com.example.update.InAppUpdatePromptTracker.dismissedVersionKey != key) {
+                        showLoginUpdateDialog = true
+                    }
                     if (AppUpdateNotificationHelper.hasNotificationPermission(context)) {
                         AppUpdateNotificationHelper.notifyUpdateIfNeeded(context, evaluated, forceNotify = forceNotify)
-                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notifPermissionRequested) {
-                        notifPermissionRequested = true
-                        runCatching {
-                            loginNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
                     }
                 }
             }
@@ -142,16 +142,21 @@ fun LoginScreen(
 
     var autoStartLoginInstall by remember { mutableStateOf(false) }
 
-    if (showLoginUpdateDialog && loginUpdateReport != null) {
+    val activeLoginUpdateReport = loginUpdateReport
+    if (showLoginUpdateDialog && activeLoginUpdateReport != null) {
         AppUpdateDetailsDialog(
-            report = loginUpdateReport!!,
+            report = activeLoginUpdateReport,
             isChecking = checkingLoginUpdate,
             onCheckNow = { checkLoginGitHubUpdate(forceNotify = true) },
             onDismiss = {
+                if (activeLoginUpdateReport.severity == AppUpdateSeverity.UPDATE_AVAILABLE) {
+                    com.example.update.InAppUpdatePromptTracker.dismissedVersionKey =
+                        AppUpdateNotificationHelper.versionKey(activeLoginUpdateReport)
+                }
                 autoStartLoginInstall = false
                 showLoginUpdateDialog = false
             },
-            isMandatory = loginUpdateReport!!.severity == AppUpdateSeverity.REQUIRED_UPDATE,
+            isMandatory = activeLoginUpdateReport.severity == AppUpdateSeverity.REQUIRED_UPDATE,
             autoStartInstall = autoStartLoginInstall,
             onAutoStartConsumed = { autoStartLoginInstall = false }
         )

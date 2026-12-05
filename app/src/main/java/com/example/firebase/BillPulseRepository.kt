@@ -282,6 +282,19 @@ class BillPulseRepository(
                         snap.toObject(AdminAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     } else null
                 }
+                .retryWhen { cause, _ ->
+                    if (cause is CancellationException) return@retryWhen false
+                    val root = extractRootFirestoreError(cause)
+                    if (auth.currentUser != null) handleFirestoreError(root, OperationType.GET, path)
+                    val isPermDenied = root is FirebaseFirestoreException &&
+                        root.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                    if (!isPermDenied && auth.currentUser != null) {
+                        delay(3_000L)
+                        true
+                    } else {
+                        false
+                    }
+                }
                 .catch { error ->
                     val root = extractRootFirestoreError(error)
                     if (auth.currentUser != null) handleFirestoreError(root, OperationType.GET, path)
@@ -1060,6 +1073,19 @@ class BillPulseRepository(
                         snap.toObject(Workspace::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     } else null
                 }
+                .retryWhen { cause, _ ->
+                    if (cause is CancellationException) return@retryWhen false
+                    val root = extractRootFirestoreError(cause)
+                    if (auth.currentUser != null) handleFirestoreError(root, OperationType.GET, path)
+                    val isPermDenied = root is FirebaseFirestoreException &&
+                        root.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                    if (!isPermDenied && auth.currentUser != null) {
+                        delay(3_000L)
+                        true
+                    } else {
+                        false
+                    }
+                }
                 .catch { error ->
                     val root = extractRootFirestoreError(error)
                     if (auth.currentUser != null) {
@@ -1098,15 +1124,15 @@ class BillPulseRepository(
     }
 
     suspend fun createOrEnsureWorkspace(businessName: String): Result<Workspace> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val user = auth.currentUser ?: return Result.failure(IllegalStateException("Not signed in"))
+        val uid = user.uid
         val path = "workspaces/$uid"
         return try {
             val existing = db.document(path).get().await()
             if (existing.exists()) {
-                val ws = existing.toObject(Workspace::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)!!
-                return Result.success(ws)
+                val ws = existing.toObject(Workspace::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                if (ws != null) return Result.success(ws)
             }
-            val user = auth.currentUser!!
             val ownerName = (user.displayName ?: "Admin").take(80).ifBlank { "Admin" }
             val ownerEmail = (user.email ?: "admin@billpulse.app").lowercase(Locale.US).take(120)
             val safeBusiness = businessName.trim().take(100).ifBlank { "$ownerName's Enterprise" }
