@@ -6,6 +6,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -32,9 +34,11 @@ import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,6 +48,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
@@ -155,8 +161,7 @@ fun SettingsScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         GradientHeader(
             title = "Settings & Themes",
-            subtitle = "Personalize colors, biometrics & offline sync",
-            badgeText = "PREFERENCES"
+            subtitle = "App preferences"
         )
 
         BoxWithConstraints(
@@ -170,19 +175,22 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = hPad, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(horizontal = hPad, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Theme Palette & Mode
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Theme Palette", style = MaterialTheme.typography.titleMedium)
+                            SettingsIconBadge(
+                                icon = Icons.Filled.Palette,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text("Theme & Mode", style = MaterialTheme.typography.titleMedium)
                         }
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
@@ -199,7 +207,6 @@ fun SettingsScreen(
                             }
                         }
 
-                        Text("Appearance Mode", style = MaterialTheme.typography.titleSmall)
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -217,25 +224,31 @@ fun SettingsScreen(
                     }
                 }
 
-                // Security & Permissions (Biometric & Notification only)
+                // Security & Alerts
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Icon(Icons.Filled.Fingerprint, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                SettingsIconBadge(
+                                    icon = Icons.Filled.Fingerprint,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
                                 Spacer(Modifier.width(10.dp))
-                                Column {
-                                    Text("Biometric App Lock", style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        text = if (biometricSupported) "Require fingerprint/face on launch" else "Biometric hardware unavailable",
-                                        style = MaterialTheme.typography.bodySmall,
+                                Text("Biometric Lock", style = MaterialTheme.typography.titleSmall)
+                                if (!biometricSupported) {
+                                    Spacer(Modifier.width(8.dp))
+                                    StatusPill(
+                                        text = "Unavailable",
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
@@ -248,6 +261,7 @@ fun SettingsScreen(
                                 modifier = Modifier.testTag("biometric_switch")
                             )
                         }
+
                         OutlinedButton(
                             onClick = { showBiometricPreview = true },
                             shape = RoundedCornerShape(12.dp),
@@ -258,25 +272,26 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Filled.Fingerprint, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
-                            Text("Preview Fingerprint Unlock Animation")
+                            Text("Test Fingerprint", textAlign = TextAlign.Center)
                         }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Icon(Icons.Filled.Notifications, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                SettingsIconBadge(
+                                    icon = Icons.Filled.Notifications,
+                                    tint = MaterialTheme.colorScheme.secondary
+                                )
                                 Spacer(Modifier.width(10.dp))
-                                Column {
-                                    Text("Sales Notifications", style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        text = "Receive daily summaries & sync alerts",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                Text("Sales Alerts", style = MaterialTheme.typography.titleSmall)
                             }
                             Spacer(Modifier.width(8.dp))
                             Switch(
@@ -302,10 +317,10 @@ fun SettingsScreen(
                     }
                 }
 
-                // Offline Persistence & Terms
+                // Offline Sync & Legal
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         FlowRow(
@@ -317,21 +332,21 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.weight(1f, fill = false)
                             ) {
-                                Icon(Icons.Filled.CloudDone, contentDescription = null, tint = customColors.success)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Firestore Offline Cache", style = MaterialTheme.typography.titleSmall)
+                                SettingsIconBadge(
+                                    icon = Icons.Filled.CloudDone,
+                                    tint = customColors.success
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text("Offline Sync", style = MaterialTheme.typography.titleSmall)
                             }
-                            StatusPill(text = "Enabled", color = customColors.success)
+                            StatusPill(text = "Active", color = customColors.success)
                         }
-                        Text(
-                            text = "Persistent disk cache is active. Sales bills recorded offline automatically sync to Firestore when connectivity resumes.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                         OutlinedButton(
                             onClick = { showTerms = true },
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Filled.Description, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
@@ -340,7 +355,7 @@ fun SettingsScreen(
                     }
                 }
 
-                // App Version & Live Update Status (Available across all roles)
+                // App Update (compact button controls)
                 AppUpdateSettingsSection(
                     report = effectiveUpdateReport,
                     isChecking = isCheckingUpdate,
@@ -365,3 +380,25 @@ fun SettingsScreen(
         }
     }
 }
+
+@Composable
+private fun SettingsIconBadge(
+    icon: ImageVector,
+    tint: Color
+) {
+    Surface(
+        color = tint.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.size(36.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+

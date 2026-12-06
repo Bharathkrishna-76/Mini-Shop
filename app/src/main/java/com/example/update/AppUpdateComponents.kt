@@ -9,6 +9,8 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -63,6 +65,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -820,6 +823,7 @@ fun AppUpdateSettingsSection(
 ) {
     val customColors = LocalBillPulseColors.current
     val installSession = rememberInAppUpdateSession(report)
+    var showDetailsDialog by remember { mutableStateOf(false) }
     val (accent, icon) = severityVisuals(
         report.severity,
         customColors,
@@ -829,13 +833,28 @@ fun AppUpdateSettingsSection(
     val hasInstallableUpdate = !report.downloadUrl.isNullOrBlank() &&
         (report.severity == AppUpdateSeverity.UPDATE_AVAILABLE || report.severity == AppUpdateSeverity.REQUIRED_UPDATE)
 
+    if (showDetailsDialog) {
+        AppUpdateDetailsDialog(
+            report = report,
+            isChecking = isChecking,
+            onCheckNow = onCheckNow,
+            onDismiss = { showDetailsDialog = false }
+        )
+    }
+
+    val versionSummary = if (hasInstallableUpdate && !report.latestVersionName.isNullOrBlank()) {
+        "v${report.installedVersionName} → v${report.latestVersionName}"
+    } else {
+        "v${report.installedVersionName} • Build ${report.installedVersionCode}"
+    }
+
     GlassCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("settings_app_update_card")
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             FlowRow(
@@ -847,61 +866,34 @@ fun AppUpdateSettingsSection(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f, fill = false)
                 ) {
-                    Icon(icon, contentDescription = null, tint = accent)
-                    Spacer(Modifier.width(8.dp))
-                    Text("App Version & Live Update", style = MaterialTheme.typography.titleMedium)
+                    Surface(
+                        color = accent.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("App Update", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = versionSummary,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 StatusPill(
                     text = if (isChecking) "Checking..." else report.severity.badgeLabel,
                     color = accent
                 )
-            }
-
-            Text(
-                text = report.statusHeadline,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
-            )
-            Text(
-                text = report.statusDetail,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
-
-            UpdateMetaRow(
-                label = "Installed Version",
-                value = "v${report.installedVersionName} (Build ${report.installedVersionCode})"
-            )
-            UpdateMetaRow(
-                label = "Latest Version",
-                value = formatLatestVersionAndBuild(report)
-            )
-
-            val cleanedNotes = remember(
-                report.releaseNotes,
-                report.installedVersionName,
-                report.latestVersionName
-            ) {
-                formatCleanReleaseNotes(
-                    rawNotes = report.releaseNotes,
-                    fromVersion = report.installedVersionName,
-                    toVersion = report.latestVersionName
-                )
-            }
-            if (cleanedNotes.isNotBlank()) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "What's Changed",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = cleanedNotes,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
             }
 
             InAppUpdateProgressBlock(
@@ -923,30 +915,76 @@ fun AppUpdateSettingsSection(
                 ) {
                     Icon(Icons.Filled.Download, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Update & Install Live", textAlign = TextAlign.Center)
+                    Text("Update Now", textAlign = TextAlign.Center)
                 }
             }
 
-            OutlinedButton(
-                onClick = onCheckNow,
-                enabled = !isChecking && !installSession.isBusy,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("check_app_update_button")
-            ) {
-                if (isChecking) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Checking Latest Update...", textAlign = TextAlign.Center)
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val fontScale = LocalDensity.current.fontScale
+                val sideBySide = maxWidth >= 300.dp && fontScale < 1.3f
+
+                val checkButton: @Composable (Modifier) -> Unit = { btnMod ->
+                    OutlinedButton(
+                        onClick = onCheckNow,
+                        enabled = !isChecking && !installSession.isBusy,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = btnMod
+                            .heightIn(min = 48.dp)
+                            .testTag("check_app_update_button")
+                    ) {
+                        if (isChecking) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Checking...", textAlign = TextAlign.Center)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Check Update", textAlign = TextAlign.Center)
+                        }
+                    }
+                }
+
+                val notesButton: @Composable (Modifier) -> Unit = { btnMod ->
+                    OutlinedButton(
+                        onClick = { showDetailsDialog = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = btnMod
+                            .heightIn(min = 48.dp)
+                            .testTag("view_release_notes_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.NewReleases,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("What's New", textAlign = TextAlign.Center)
+                    }
+                }
+
+                if (sideBySide) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        checkButton(Modifier.weight(1f))
+                        notesButton(Modifier.weight(1f))
+                    }
                 } else {
-                    Icon(Icons.Filled.Refresh, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Check Latest Update", textAlign = TextAlign.Center)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        checkButton(Modifier.fillMaxWidth())
+                        notesButton(Modifier.fillMaxWidth())
+                    }
                 }
             }
         }

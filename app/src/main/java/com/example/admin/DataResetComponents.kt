@@ -1,6 +1,7 @@
 package com.example.admin
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -106,7 +108,7 @@ fun AdminDataResetCard(
             .testTag("admin_data_reset_card")
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             FlowRow(
@@ -118,29 +120,25 @@ fun AdminDataResetCard(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f, fill = false)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Shield,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Column {
-                        Text("Workspace Data Reset", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            text = "Protected by Parental Control & Accidental Deletion Lock",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Surface(
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
+                    Spacer(Modifier.width(10.dp))
+                    Text("Workspace Data Reset", style = MaterialTheme.typography.titleMedium)
                 }
                 StatusPill(text = "Parental Lock", color = MaterialTheme.colorScheme.error)
             }
-
-            Text(
-                text = "Safely clear workspace sales history, activity logs, worker sales counters, or archived catalog entries. Requires solving a verification challenge, typing RESET DATA, and waiting out the safety lock.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
 
             OutlinedButton(
                 onClick = onOpenResetDialog,
@@ -155,7 +153,7 @@ fun AdminDataResetCard(
             ) {
                 Icon(Icons.Filled.DeleteForever, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Open Data Reset (Parental Guard)", textAlign = TextAlign.Center)
+                Text("Reset Workspace Data", textAlign = TextAlign.Center)
             }
         }
     }

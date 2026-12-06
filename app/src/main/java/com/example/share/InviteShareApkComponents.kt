@@ -1,6 +1,7 @@
 package com.example.share
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -76,7 +77,7 @@ fun InviteShareApkCard(
             .testTag("admin_invite_share_apk_card")
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             FlowRow(
@@ -88,29 +89,25 @@ fun InviteShareApkCard(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f, fill = false)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.PersonAdd,
-                        contentDescription = "Invite and Share APK",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Column {
-                        Text("Invite & Share APK", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            text = "Share BillPulse v${BuildConfig.VERSION_NAME} APK & team invite",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.PersonAdd,
+                                contentDescription = "Invite and Share APK",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
+                    Spacer(Modifier.width(10.dp))
+                    Text("Invite & Share APK", style = MaterialTheme.typography.titleMedium)
                 }
-                StatusPill(text = "ADMIN ONLY", color = customColors.success)
+                StatusPill(text = "Admin", color = customColors.success)
             }
-
-            Text(
-                text = "Send the BillPulse APK file or onboarding invite link directly to your authorized staff for ${businessName.ifBlank { "your workspace" }}.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
 
             Button(
                 onClick = onOpenInviteDialog,
@@ -123,7 +120,7 @@ fun InviteShareApkCard(
                 Icon(Icons.Filled.Share, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = if (!downloadUrl.isNullOrBlank()) "Invite & Share APK / Link" else "Invite & Share APK",
+                    text = if (!downloadUrl.isNullOrBlank()) "Share APK & Invite Link" else "Invite & Share APK",
                     textAlign = TextAlign.Center
                 )
             }
